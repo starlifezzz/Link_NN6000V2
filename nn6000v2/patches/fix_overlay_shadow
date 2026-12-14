@@ -61,6 +61,10 @@ PROG=fix_overlay_shadow
 
 # 固件托管文件白名单（均由本仓库 scripts/system.sh、build.sh 安装进镜像；
 # 运行期不应修改 —— 修改应提交仓库而非改设备）
+# 注: /usr/lib/lua/luci/controller/istore_backend.lua 自 2026-12-14 起
+#     不再由本仓库覆盖（/linkease/api 改由 linkease_bridge.lua 承接），
+#     保留在白名单只为清掉旧固件留在 overlay 的旧补丁副本（TCP:3038 版，
+#     quickstart 0.18.0 起 connect 必失败 → iStore 全部接口 500）。
 MANAGED_FILES="
 /etc/init.d/nss_tune
 /etc/init.d/fix_firewall_harden
@@ -74,6 +78,7 @@ MANAGED_FILES="
 /sbin/cpuusage
 /sbin/cpuinfo
 /usr/lib/lua/luci/controller/istore_backend.lua
+/usr/lib/lua/luci/controller/linkease_bridge.lua
 /usr/share/rpcd/ucode/luci
 /usr/share/ucode/luci/sys.uc
 /usr/share/ucode/luci/version.uc

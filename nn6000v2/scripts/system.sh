@@ -147,13 +147,20 @@ install_luci_rpcd_fix() {
     fi
 }
 
-# 修复 istorex 首页温度拿不到 / 系统信息 404：
-#  1) luci-app-istorex 0.6.6 前端调用 /cgi-bin/luci/linkease/api/，
-#     而 luci-app-quickstart 0.12.8 只注册 /cgi-bin/luci/istore/ 路由 → 404；
+# 修复 istorex 首页温度拿不到 / 系统信息 404 / 全部卡片「暂不可用」：
+#  1) luci-app-istorex 0.6.6 前端同时调用 /cgi-bin/luci/istore/ 与
+#     /cgi-bin/luci/linkease/api/，而 luci-app-quickstart 只注册前者；
 #  2) quickstart 的 AutocoreTemperature 依赖 /sbin/cpuinfo 输出含 "xx.x°C"，
 #     但 ImmortalWrt/VIKINGYFY 的 autocore 把温度分离在 /sbin/tempinfo，
 #     导致温度恒为 0（接口返回 {"result":{}}）。
-# 均以 patches/ 下的修复版写入 /rom；运行期由 fix_overlay_shadow 统一守护。
+# 2026-12-14 实证（滚动 feed 把 quickstart 0.13.0 升到 0.18.0 后）：
+#   0.18.0 只监听 unix socket /var/run/quickstart/http.sock，不再开 TCP 3038；
+#   旧的整份替换 patch（抄自 2024-02 上游，nixio.connect("127.0.0.1",3038)）
+#   因此 connect 失败，/istore/* 与 /linkease/api/* 全部 500 →
+#   iStore 首页所有卡片「暂不可用」「暂时无法读取路由器配置」。
+#   改为：不覆盖上游 istore_backend.lua，只额外安装 linkease_bridge.lua 做
+#   REQUEST_URI 前缀改写；上游文件随 feed 升级即可。
+# 均写入 /rom；运行期由 fix_overlay_shadow 统一守护。
 # 移除条件: kenzok8 feed 的 luci-app-quickstart 原生提供 /linkease/api 路由，
 #           且其配套 autocore cpuinfo 输出自带温度后，可删除本函数与相关 patches。
 install_istorex_fixes() {
@@ -164,19 +171,25 @@ install_istorex_fixes() {
         echo "已替换 autocore cpuinfo（追加 CPU 温度，兼容 quickstart）"
     fi
 
-    # 2. luci-app-quickstart 的 istore_backend.lua：增加 linkease/api 路由
+    # 2. linkease/api 兼容层：不改上游 istore_backend.lua
     local backend_file
     backend_file="$(find "$BUILD_DIR/feeds" "$BUILD_DIR/package" \
         -path "*luci-app-quickstart*" -name "istore_backend.lua" 2>/dev/null | head -1)"
-    if [ -n "$backend_file" ] && [ -f "$BASE_PATH/patches/istore_backend.lua" ]; then
-        \cp -f "$BASE_PATH/patches/istore_backend.lua" "$backend_file"
-        echo "已替换 istore_backend.lua（增加 /linkease/api 路由）"
+    if [ -n "$backend_file" ]; then
+        # 兼容层依赖上游两个事实，上游改造时立刻暴露而不是静默失效
+        if ! grep -q "function istore_backend" "$backend_file" ||
+           ! grep -q 'entry({"istore"}' "$backend_file"; then
+            echo "警告: luci-app-quickstart 的 istore_backend.lua 接口变化（缺 istore_backend() 或 {\"istore\"} 路由），linkease/api 兼容层可能失效" >&2
+        fi
+        install -Dm644 "$BASE_PATH/patches/linkease_bridge.lua" \
+            "$BUILD_DIR/package/base-files/files/usr/lib/lua/luci/controller/linkease_bridge.lua"
+        echo "已安装 linkease_bridge.lua（/linkease/api → /istore 前缀改写）"
     else
-        echo "警告: 未找到 luci-app-quickstart 的 istore_backend.lua，跳过路由修复"
+        echo "警告: 未找到 luci-app-quickstart 的 istore_backend.lua，跳过 linkease/api 兼容层" >&2
     fi
 
     # 3.（2026-10-20 P2）原 fix_istorex 运行期自愈脚本已删除：
-    #     /sbin/cpuinfo 与 istore_backend.lua 已登记到 fix_overlay_shadow 的
+    #     /sbin/cpuinfo 与 linkease_bridge.lua 已登记到 fix_overlay_shadow 的
     #     MANAGED_FILES，由统一的「rom 内容优先」机制保证不被旧副本遮蔽。
 }
 
