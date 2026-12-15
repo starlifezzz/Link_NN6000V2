@@ -656,6 +656,90 @@ dedupe_feed_packages() {
     fi
 }
 
+# ---------- 上游定点安全补丁（2026-12-15）----------
+# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，此后
+#   0 提交；其上游 immortalwrt/immortalwrt master 之后补齐了三项安全内容:
+#     1) openssl 3.5.9 -> 3.5.10（CVE-2026-35190/84785/84786/88822/88823/95691/95692…）
+#     2) dropbear 2026.94 -> 2026.95 + root 的 authorized_keys 自身权限检查
+#        （8e7c595: OpenWrt 专用补丁 checkpubkeyperms() 对 root 只查 /etc/dropbear
+#         目录、不查 authorized_keys 文件本身）
+#     3) dnsmasq 001-027 安全补丁（double-free / UAF / OOB read / OOB write /
+#        DNSSEC bypass / TFTP 目录逃逸 等）
+#   仓库另有 owrt 分支（2026-12-15 默认分支），但其删除了整套 NSS offload
+#   （package/qca-nss 10 -> 2 子包、patches-6.18 中 0600-* ECM/PPPoE/tunnel
+#   补丁与 0981 skb_recycler 全删、DEFAULT_PACKAGES 换成 qca-ppe-qos），
+#   切过去即失去本设备核心能力 —— 故只能"定点摘取"，不能换基础分支。
+# 做法: 只覆盖 3 个包的 Makefile / patches，源码树其余部分不动；补丁文件随本
+#   仓库保存（编译期零联网，符合 B2）。上游变更导致断言失败时**告警而非静默失效**。
+# 移除条件: 构建基线切到已含这些修复且保留 NSS 的上游分支（当前不存在，见
+#   patches/upstream/README.md）。
+install_upstream_security_fixes() {
+    local src="$BASE_PATH/patches/upstream"
+    if [ ! -d "$src" ]; then
+        echo "警告: $src 不存在，跳过上游安全补丁注入（产物将含已知 CVE）" >&2
+        return 0
+    fi
+
+    # 1) openssl 3.5.10：上游 diff 仅版本/哈希/一处 CC 标志，补丁集与 main 同名同内容
+    local osl="$BUILD_DIR/package/libs/openssl"
+    if [ -d "$osl" ] && [ -f "$src/openssl/Makefile" ]; then
+        install -Dm644 "$src/openssl/Makefile" "$osl/Makefile"
+        if grep -q '^PKG_VERSION:=3\.5\.10$' "$osl/Makefile"; then
+            echo "已更新 openssl -> 3.5.10（8 个 CVE）"
+        else
+            echo "错误: openssl Makefile 未含 PKG_VERSION:=3.5.10，patches/upstream/openssl 需同步上游" >&2
+            exit 1
+        fi
+    else
+        echo "警告: 未找到 $osl 或 $src/openssl/Makefile，openssl 安全补丁未注入" >&2
+    fi
+
+    # 2) dropbear 2026.95 + root authorized_keys 权限检查修复
+    local db="$BUILD_DIR/package/network/services/dropbear"
+    if [ -d "$db" ] && [ -f "$src/dropbear/Makefile" ]; then
+        install -Dm644 "$src/dropbear/Makefile" "$db/Makefile"
+        local p
+        for p in 100-pubkey_path.patch 600-allow-blank-root-password.patch; do
+            if [ -f "$src/dropbear/patches/$p" ]; then
+                install -Dm644 "$src/dropbear/patches/$p" "$db/patches/$p"
+            else
+                echo "警告: 缺少 $p，dropbear 该项修复未注入" >&2
+            fi
+        done
+        if grep -q '^PKG_VERSION:=2026\.95$' "$db/Makefile"; then
+            echo "已更新 dropbear -> 2026.95（含 root authorized_keys 权限检查修复）"
+        else
+            echo "错误: dropbear Makefile 未含 PKG_VERSION:=2026.95，patches/upstream/dropbear 需同步上游" >&2
+            exit 1
+        fi
+    else
+        echo "警告: 未找到 $db 或 $src/dropbear/Makefile，dropbear 安全补丁未注入" >&2
+    fi
+
+    # 3) dnsmasq 安全补丁 001-027（同上游 2.93，实测 27/27 应用无冲突且编译通过）
+    local ds="$BUILD_DIR/package/network/services/dnsmasq"
+    if [ -d "$ds" ] && [ -d "$src/dnsmasq/patches" ]; then
+        local n=0 f
+        for f in "$src"/dnsmasq/patches/*.patch; do
+            [ -f "$f" ] || continue
+            install -Dm644 "$f" "$ds/patches/$(basename "$f")"
+            n=$((n + 1))
+        done
+        # PKG_RELEASE 4 -> 5：让 manifest / apk 版本串能区分"带安全补丁"的构建
+        if grep -q '^PKG_RELEASE:=4$' "$ds/Makefile"; then
+            sed -i 's/^PKG_RELEASE:=4$/PKG_RELEASE:=5/' "$ds/Makefile"
+        fi
+        if [ "$n" -eq 27 ]; then
+            echo "已注入 dnsmasq 安全补丁 $n 个（001-027），PKG_RELEASE 4->5"
+        else
+            echo "错误: dnsmasq 补丁注入数 $n != 27，patches/upstream/dnsmasq/patches 不完整" >&2
+            exit 1
+        fi
+    else
+        echo "警告: 未找到 $ds 或 $src/dnsmasq/patches，dnsmasq 安全补丁未注入" >&2
+    fi
+}
+
 remove_tweaked_packages() {
     local target_mk="$BUILD_DIR/include/target.mk"
     if [ -f "$target_mk" ]; then
