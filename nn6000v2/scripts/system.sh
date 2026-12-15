@@ -676,44 +676,89 @@ dedupe_feed_packages() {
 install_upstream_security_fixes() {
     local src="$BASE_PATH/patches/upstream"
     if [ ! -d "$src" ]; then
-        echo "警告: $src 不存在，跳过上游安全补丁注入（产物将含已知 CVE）" >&2
-        return 0
+        # 本目录是本仓库自带的补丁素材；缺失只能是仓库不完整/被误删。
+        # 若继续构建，产物会静默包含已知 CVE —— 故这里必须硬失败，不能降级为警告。
+        echo "错误: $src 不存在，上游安全补丁素材缺失；中止构建（否则产物将含已知 CVE）" >&2
+        exit 1
     fi
 
-    # 1) openssl 3.5.10：上游 diff 仅版本/哈希/一处 CC 标志，补丁集与 main 同名同内容
+    # 1) openssl 3.5.10：Makefile + **整组** patches（共 9 个）
+    #    9 个补丁里 8 个与 main 逐字节相同，只有 110-openwrt_targets.patch 随版本
+    #    变过（3.5.10 里 riscv64 改为 inherit_from linux64-riscv64）——这类"只差一个
+    #    文件"的情况最容易漏，故与 dropbear 一致，整组镜像 + 数量断言。
     local osl="$BUILD_DIR/package/libs/openssl"
-    if [ -d "$osl" ] && [ -f "$src/openssl/Makefile" ]; then
+    if [ -d "$osl" ] && [ -f "$src/openssl/Makefile" ] && [ -d "$src/openssl/patches" ]; then
         install -Dm644 "$src/openssl/Makefile" "$osl/Makefile"
+        local n=0 p
+        for p in "$src"/openssl/patches/*.patch; do
+            [ -f "$p" ] || continue
+            install -Dm644 "$p" "$osl/patches/$(basename "$p")"
+            n=$((n + 1))
+        done
         if grep -q '^PKG_VERSION:=3\.5\.10$' "$osl/Makefile"; then
-            echo "已更新 openssl -> 3.5.10（8 个 CVE）"
+            if [ "$n" -ne 9 ]; then
+                echo "错误: openssl 补丁注入数 $n != 9，patches/upstream/openssl/patches 不完整" >&2
+                exit 1
+            fi
+            echo "已更新 openssl -> 3.5.10（整组 $n 个补丁，8 个 CVE）"
+            # 与 dropbear 同一防护：目标目录若残留镜像自带而本目录没有的补丁
+            # （上游改名/删除时会发生），它会继续被 OpenWrt 打进去，可能失配
+            local total
+            total=$(ls -1 "$osl"/patches/*.patch 2>/dev/null | wc -l)
+            if [ "$total" -ne "$n" ]; then
+                echo "警告: $osl/patches 仍有 $((total - n)) 个非本次注入的补丁，源包升级后可能失配:" >&2
+                for p in "$osl"/patches/*.patch; do
+                    [ -f "$src/openssl/patches/$(basename "$p")" ] || echo "        $(basename "$p")" >&2
+                done
+            fi
         else
             echo "错误: openssl Makefile 未含 PKG_VERSION:=3.5.10，patches/upstream/openssl 需同步上游" >&2
             exit 1
         fi
     else
-        echo "警告: 未找到 $osl 或 $src/openssl/Makefile，openssl 安全补丁未注入" >&2
+        echo "警告: 未找到 $osl 或 $src/openssl/{Makefile,patches}，openssl 安全补丁未注入" >&2
     fi
 
-    # 2) dropbear 2026.95 + root authorized_keys 权限检查修复
+    # 2) dropbear 2026.95：Makefile + **整组** patches（共 8 个）
+    #    必须整组同步，不能只挑"安全相关"的那两个：上游升 PKG_VERSION 时通常连带
+    #    改与源码行号强相关的补丁。实证（2026-12-15 CI run #97 失败）：只换
+    #    Makefile + 100/600，遗留 main 的 160-lto-jobserver.patch —— 它按 2026.94 的
+    #    Makefile.in:222 生成、且首行含 $(PLUGIN_LIBS)，而 2026.95 的 dropbear: 链接
+    #    行已去掉 $(PLUGIN_LIBS) 且位置变为 213 行 → "Hunk #1 FAILED at 222"，
+    #    package/network/services/dropbear failed to build。130 同样存在 5 行偏移
+    #    （可被 patch 的 fuzz 吸收，但同样应同步）。
     local db="$BUILD_DIR/package/network/services/dropbear"
-    if [ -d "$db" ] && [ -f "$src/dropbear/Makefile" ]; then
+    if [ -d "$db" ] && [ -f "$src/dropbear/Makefile" ] && [ -d "$src/dropbear/patches" ]; then
         install -Dm644 "$src/dropbear/Makefile" "$db/Makefile"
-        local p
-        for p in 100-pubkey_path.patch 600-allow-blank-root-password.patch; do
-            if [ -f "$src/dropbear/patches/$p" ]; then
-                install -Dm644 "$src/dropbear/patches/$p" "$db/patches/$p"
-            else
-                echo "警告: 缺少 $p，dropbear 该项修复未注入" >&2
-            fi
+        local n=0 p
+        for p in "$src"/dropbear/patches/*.patch; do
+            [ -f "$p" ] || continue
+            install -Dm644 "$p" "$db/patches/$(basename "$p")"
+            n=$((n + 1))
         done
         if grep -q '^PKG_VERSION:=2026\.95$' "$db/Makefile"; then
-            echo "已更新 dropbear -> 2026.95（含 root authorized_keys 权限检查修复）"
+            if [ "$n" -eq 8 ]; then
+                echo "已更新 dropbear -> 2026.95（整组 $n 个补丁，含 root authorized_keys 权限检查修复）"
+            else
+                echo "错误: dropbear 补丁注入数 $n != 8，patches/upstream/dropbear/patches 不完整" >&2
+                exit 1
+            fi
+            # 目标目录若残留镜像自带的旧补丁（上游改名/删除时会留下），逐个点名告警：
+            # 它们会继续被 OpenWrt 打进去，可能在新版本上直接编译失败
+            local total
+            total=$(ls -1 "$db"/patches/*.patch 2>/dev/null | wc -l)
+            if [ "$total" -ne "$n" ]; then
+                echo "警告: $db/patches 仍有 $((total - n)) 个非本次注入的补丁，源包升级后可能失配:" >&2
+                for p in "$db"/patches/*.patch; do
+                    [ -f "$src/dropbear/patches/$(basename "$p")" ] || echo "        $(basename "$p")" >&2
+                done
+            fi
         else
             echo "错误: dropbear Makefile 未含 PKG_VERSION:=2026.95，patches/upstream/dropbear 需同步上游" >&2
             exit 1
         fi
     else
-        echo "警告: 未找到 $db 或 $src/dropbear/Makefile，dropbear 安全补丁未注入" >&2
+        echo "警告: 未找到 $db 或 $src/dropbear/{Makefile,patches}，dropbear 安全补丁未注入" >&2
     fi
 
     # 3) dnsmasq 安全补丁 001-027（同上游 2.93，实测 27/27 应用无冲突且编译通过）
@@ -725,12 +770,19 @@ install_upstream_security_fixes() {
             install -Dm644 "$f" "$ds/patches/$(basename "$f")"
             n=$((n + 1))
         done
-        # PKG_RELEASE 4 -> 5：让 manifest / apk 版本串能区分"带安全补丁"的构建
-        if grep -q '^PKG_RELEASE:=4$' "$ds/Makefile"; then
+        # PKG_RELEASE 4 -> 5：让 manifest / apk 版本串能区分"带安全补丁"的构建。
+        # 只针对 main 的 :=4；若上游之后已自行升到 >=5，则不再改动但必须打印实际值，
+        # 避免日志里永远写"4->5"这种与实际不符的话。
+        local rel_before rel_after
+        rel_before=$(sed -n 's/^PKG_RELEASE:=//p' "$ds/Makefile" | head -1)
+        if [ "$rel_before" = "4" ]; then
             sed -i 's/^PKG_RELEASE:=4$/PKG_RELEASE:=5/' "$ds/Makefile"
         fi
+        rel_after=$(sed -n 's/^PKG_RELEASE:=//p' "$ds/Makefile" | head -1)
         if [ "$n" -eq 27 ]; then
-            echo "已注入 dnsmasq 安全补丁 $n 个（001-027），PKG_RELEASE 4->5"
+            [ "$rel_after" = "$rel_before" ] && [ "$rel_before" != "4" ] && \
+                echo "提示: dnsmasq PKG_RELEASE 已是 $rel_after（非 4），未改动（上游已自行升级，版本串仍可区分）"
+            echo "已注入 dnsmasq 安全补丁 $n 个（001-027），PKG_RELEASE ${rel_before}->${rel_after}"
         else
             echo "错误: dnsmasq 补丁注入数 $n != 27，patches/upstream/dnsmasq/patches 不完整" >&2
             exit 1
