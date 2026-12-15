@@ -22,10 +22,10 @@
 #      令该 default 下次开机重跑（2026-10-17 实证: 998_set_nss_freq 白化导致
 #      NSS 长期停在 mid=748.8MHz，未达预期的 high=1497.6MHz）。
 #   B) apk db: 当 overlay db 与 /rom 基线不一致时重建: kernel V: 不同（整库
-#      来自旧固件）、存在死记录、rom 有而 overlay db 缺的包（新镜像新增包）、
-#      或 rom world 的版本钉死（base-files=/kernel=/libc=）在 db 中不满足，
-#      均触发重建。以 rom db 为底 + 保留 overlay 独有包（运行期安装的
-#      openclash/lucky 等），重建前备份原库。
+#      来自旧固件）、存在死记录/冲突记录、rom 有而 overlay db 缺的包（新镜像
+#      新增包）、rom world 的版本钉死（base-files=/kernel=/libc=）在 db 中不满足、
+#      或同名包版本漂移（2026-12-15 新增），均触发重建。以 rom db 为底 +
+#      保留 overlay 独有包（运行期安装的 openclash/lucky 等），重建前备份原库。
 #      2026-10 实测（r0-63c7fdb -> r0-f9b0ce7）: kernel 未变、无死记录，
 #      但 base-files 换代 + 新增 ucode-mod-math；只看 kernel 会误判健康，
 #      apk add/fix 全部 breaks。
@@ -34,6 +34,11 @@
 #      fullconenat-sonic 冲突、死 kmod-ipt-ipopt/nft-compat 钉死 6.18.44，
 #      使 apk add/del/fix 全部 rc=99 无法自愈；这些记录对应 .ko 已随旧
 #      /rom 消失，属幻影记录，必须剔除）。
+#      冲突记录 = overlay 独有包与 rom 包共用完整文件路径（2026-12-15 实证:
+#      libwebsockets-full 与镜像内 libwebsockets-full23 共用 3 条 .so 路径）。
+#      版本漂移 = 上游 commit 不变时镜像只换 feed 包版本（kernel/base-files/libc
+#      钉不动 → 上面判据全过），旧 V: 永久残留；仅当该包在 overlay 无文件副本
+#      （= 旧镜像遗留，而非运行期装/升级）才计入。
 #   C) apk world: 每次开机核对（幂等）: rom world 为底 + overlay 独有包名。
 #      overlay world 会残留旧镜像版本钉死（kernel=6.18.44/base-files=1~4b85d5d，
 #      2026-10 实测使 apk add/fix 全部 breaks world 失败），
@@ -252,9 +257,17 @@ db_kernel_v() {
 }
 
 # 死记录扫描。参数: <rom_db> <upper_db>
-# 输出: 首行 "<overlay独有数> <剔除总数> <幻影数> <探针ok>"，其后每行一个被剔除包名。
+# 输出: 首行 "<overlay独有数> <剔除总数> <幻影数> <路径冲突数> <探针ok>"，
+#       其后每行一个被剔除包名。
 # 死记录 = overlay 独有包中 D:kernel= 与 rom kernel V: 不匹配者，
 # 以及依赖死记录的 overlay 独有包（依赖闭包，迭代至不动点）。
+# 路径冲突包 = overlay 独有包与 rom 包共用至少 1 条完整文件路径（F:+R: 拼接）。
+#   （2026-12-15 实证: libwebsockets-full 4.5.8-r1 与镜像内
+#     libwebsockets-full23 5.1.0-r1 共用 /usr/lib/libwebsockets.so、
+#     /usr/lib/libwebsockets-evlib_{uloop,uv}.so 三条路径；该记录是旧镜像
+#     遗留 —— 同路径在 apk db 中不可能由两个包合法共有 —— 保留会让
+#     `apk fix` 把它判成冲突包 purge，并连带删除共享文件。
+#     F: 为目录时恒存在，故幻影规则对它无效，必须单独判定。）
 # 幻影包 = overlay 独有 + 至少 1 条 F: + **全部** F: 路径在合并视图均不存在。
 #   （2026-10-22 实证: 镜像从 .config 裁掉 ipq-wifi 后，其记录被本脚本"保留
 #     overlay 独有包"规则留存，F: 为 rootfs-overlay/… staging 路径永不存在，
@@ -289,6 +302,13 @@ stale_scan() {
             p = pkg_of($0); if (p == "") next
             rom[p] = 1
             if (p == "kernel") kv = field_of($0, "V")
+            # 收集 rom 包占用的完整路径（F: 目录 + R: 文件名），用于冲突判定
+            rd = ""
+            nrr = split($0, rr, "\n")
+            for (ir = 1; ir <= nrr; ir++) {
+                if (substr(rr[ir], 1, 2) == "F:") rd = substr(rr[ir], 3)
+                else if (substr(rr[ir], 1, 2) == "R:") rp[rd "/" substr(rr[ir], 3)] = p
+            }
             next
         }
         {
@@ -296,12 +316,17 @@ stale_scan() {
             p = pkg_of($0); if (p == "" || p in rom) next
             np++; on[np] = p; od[np] = field_of($0, "D")
             # 收集 F: 路径（幻影判定用）；fn=条数（0 即元包，不参与判定）
+            # 同时按 F:+R: 拼出完整文件路径（路径冲突判定用）
             nb = split($0, ab, "\n")
-            for (ib = 1; ib <= nb; ib++)
+            ud = ""
+            for (ib = 1; ib <= nb; ib++) {
                 if (substr(ab[ib], 1, 2) == "F:") {
+                    ud = substr(ab[ib], 3)
                     fn[np]++
-                    pf[np] = pf[np] substr(ab[ib], 3) "\n"
-                }
+                    pf[np] = pf[np] ud "\n"
+                } else if (substr(ab[ib], 1, 2) == "R:")
+                    pu[np] = pu[np] ud "/" substr(ab[ib], 3) "\n"
+            }
         }
         END {
             # 1) kernel 依赖不匹配
@@ -329,6 +354,19 @@ stale_scan() {
                     if (all) { drop[on[i]] = 1; ph++ }
                 }
             }
+            # 1.6) 路径冲突包（2026-12-15 新增）: overlay 独有包与 rom 包共用
+            #   至少 1 条完整文件路径 → 旧镜像遗留记录。保留会形成"双包同文件"，
+            #   `apk fix` 会把其中一方判为冲突并 purge（可能连带删共享 .so）。
+            #   实证: libwebsockets-full(4.5.8) vs libwebsockets-full23(5.1.0)。
+            cf = 0
+            for (i = 1; i <= np; i++) {
+                if (on[i] in drop) continue
+                k = split(pu[i], pc, "\n")
+                hit = 0
+                for (j = 1; j <= k; j++)
+                    if (pc[j] != "" && (pc[j] in rp)) { hit = 1; break }
+                if (hit) { drop[on[i]] = 1; cf++ }
+            }
             # 2) 依赖闭包（跳过 cmd:/so:/pc: 与 !冲突项；剥版本约束）
             do {
                 ch = 0
@@ -345,18 +383,23 @@ stale_scan() {
             } while (ch)
             nd = 0
             for (d in drop) nd++
-            printf "%d %d %d %d\n", np + 0, nd, ph + 0, probe + 0
+            printf "%d %d %d %d %d\n", np + 0, nd, ph + 0, cf + 0, probe + 0
             for (d in drop) print d
         }
     ' "$1" "$2"
 }
 
 # rom 基线覆盖检查。参数: <rom_db> <upper_db> <rom_world>
-# 输出: "<rom 有而 upper db 缺的包数> <rom world 版本钉死不满足的条数>"
+# 输出: "<rom 有而 upper db 缺的包数> <rom world 版本钉死不满足的条数> <版本漂移包数>"
 # 2026-10 设备实测（r0-63c7fdb -> r0-f9b0ce7）: kernel 版本未变、无死记录，
 # 但新镜像换了 base-files 版本并新增 ucode-mod-math；只看 kernel 会判"健康"，
 # 结果 apk add/fix 全部 breaks。此处把「新镜像基线是否被 overlay db 覆盖」
 # 也纳入判据：缺包或 world 钉死版本对不上都要重建。
+# 2026-12-15 追加「版本漂移」判据: 上游 commit 不变（kernel/base-files/libc 钉
+# 全同）时，若镜像只换了 feed 包版本（实证: luci-i18n-*-zh-cn 26.343→26.348），
+# 上面两条判据全过 → db 不重建 → 旧版本元数据永久残留。
+# 判定条件收紧为「同名包 V: 不同 **且** 该包没有任何文件落在
+# /overlay/upper」（有副本 = 运行期 apk add/upgrade 的产物，不能拿 rom 覆盖）。
 rom_baseline_scan() {
     # 注意: 不能用 getline < world —— 本 awk 用 RS="" 分段解析 db，
     # getline 会继承该 RS，把整个 world（无空行）读成一条记录。
@@ -378,7 +421,18 @@ rom_baseline_scan() {
             return ""
         }
         NR == FNR { p = pkg_of($0); if (p != "") rom_v[p] = ver_of($0); next }
-        { p = pkg_of($0); if (p != "") { have[p] = 1; have_v[p] = ver_of($0) } }
+        {
+            p = pkg_of($0); if (p == "") next
+            have[p] = 1; have_v[p] = ver_of($0)
+            # 收集该包文件完整路径（判"是否为运行期安装/升级"用）
+            d = ""
+            n = split($0, a, "\n")
+            for (i = 1; i <= n; i++) {
+                if (substr(a[i], 1, 2) == "F:") d = substr(a[i], 3)
+                else if (substr(a[i], 1, 2) == "R:")
+                    up_files[p] = up_files[p] "\n" d "/" substr(a[i], 3)
+            }
+        }
         END {
             miss = 0
             for (p in rom_v) if (!(p in have)) miss++
@@ -393,7 +447,23 @@ rom_baseline_scan() {
                 if (n ~ /[<>~]/) continue   # apk pin operator 令牌，跳过
                 if (!(n in have_v) || have_v[n] != v) pin++
             }
-            printf "%d %d\n", miss, pin
+            # 版本漂移: rom 与 upper 同名包 V: 不同，且 upper 版本的文件在
+            # /overlay/upper 下无任何副本（否则视为运行期装/升级，不回退）
+            drift = 0
+            for (p in rom_v) {
+                if (!(p in have_v)) continue
+                if (have_v[p] == rom_v[p]) continue
+                k = split(up_files[p], fa, "\n")
+                inovl = 0
+                for (j = 1; j <= k; j++) {
+                    if (fa[j] == "") continue
+                    # 含 shell 特殊字符 → 保守当作 overlay 有副本（不触发回退）
+                    if (fa[j] ~ /[$`"\\]/) { inovl = 1; break }
+                    if (system("[ -e \"/overlay/upper" fa[j] "\" ]") == 0) { inovl = 1; break }
+                }
+                if (!inovl) drift++
+            }
+            printf "%d %d %d\n", miss, pin, drift
         }
     ' "$1" "$2"
 }
@@ -409,33 +479,37 @@ sync_apk_db() {
     kv_upper=$(db_kernel_v "$upper_db")
     kv_rom=$(db_kernel_v "$rom_db")
 
-    # 死记录扫描（同时给出 overlay 独有数；首行第3/4字段=幻影数/探针ok）
-    local scan n_ov n_drop drop_names n_ph probe_ok
+    # 死记录扫描（同时给出 overlay 独有数；首行第3/4/5字段=幻影数/路径冲突数/探针ok）
+    local scan n_ov n_drop drop_names n_ph n_cf probe_ok
     scan=$(stale_scan "$rom_db" "$upper_db")
     n_ov=$(echo "$scan" | head -1 | awk '{print $1}')
     n_drop=$(echo "$scan" | head -1 | awk '{print $2}')
     n_ph=$(echo "$scan" | head -1 | awk '{print $3+0}')
-    probe_ok=$(echo "$scan" | head -1 | awk '{print $4+0}')
+    n_cf=$(echo "$scan" | head -1 | awk '{print $4+0}')
+    probe_ok=$(echo "$scan" | head -1 | awk '{print $5+0}')
     drop_names=$(echo "$scan" | tail -n +2)
     if [ "${probe_ok:-1}" -eq 0 ]; then
-        log "phantom probe FAILED (awk system 异常), 本轮跳过幻影剔除，仅按 stale 规则"
+        log "phantom probe FAILED (awk system 异常), 本轮跳过幻影剔除，仅按 stale/冲突规则"
     fi
 
-    # rom 基线覆盖检查（新镜像的包 / 版本钉死是否已被 overlay db 覆盖）
-    local baseline n_miss n_pin
+    # rom 基线覆盖检查（新镜像的包 / 版本钉死 / 同名包版本是否已被 overlay db 覆盖）
+    local baseline n_miss n_pin n_drift
     baseline=$(rom_baseline_scan "$rom_db" "$upper_db" "$rom_world")
     n_miss=$(echo "$baseline" | awk '{print $1}')
     n_pin=$(echo "$baseline" | awk '{print $2}')
+    n_drift=$(echo "$baseline" | awk '{print $3+0}')
     n_miss=${n_miss:-0}
     n_pin=${n_pin:-0}
+    n_drift=${n_drift:-0}
 
-    # kernel 一致 + 无死记录 + rom 基线全覆盖 = 库健康，不动
+    # kernel 一致 + 无死记录/冲突记录 + rom 基线全覆盖 + 无版本漂移 = 库健康，不动
     if [ -n "$kv_rom" ] && [ "$kv_upper" = "$kv_rom" ] && \
-       [ "$n_drop" -eq 0 ] && [ "$n_miss" -eq 0 ] && [ "$n_pin" -eq 0 ]; then
+       [ "$n_drop" -eq 0 ] && [ "$n_miss" -eq 0 ] && [ "$n_pin" -eq 0 ] && \
+       [ "$n_drift" -eq 0 ]; then
         return 0
     fi
 
-    log "apk db: overlay kernel=$kv_upper rom kernel=$kv_rom stale+phantom=$n_drop (phantom=$n_ph) missing=$n_miss pin_mismatch=$n_pin -> rebuild"
+    log "apk db: overlay kernel=$kv_upper rom kernel=$kv_rom stale+phantom+conflict=$n_drop (phantom=$n_ph conflict=$n_cf) missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift -> rebuild"
 
     local n_rom n_upper n_keep
     n_rom=$(grep -c '^P:' "$rom_db")
@@ -446,8 +520,8 @@ sync_apk_db() {
     # 文件以 \n\n 结尾；因此必须按空行分段（RS=""）整块处理 —— 以 P: 为块首
     # 的旧实现会把 C: 行错位（计数翻倍/丢 C:/孤儿 C: 块），DRYRUN 实测已证伪。
     if [ -n "$DRYRUN" ]; then
-        log "DRYRUN: would rebuild db = rom($n_rom) + keep($n_keep = overlay-only $n_ov - drop $n_drop [phantom $n_ph]), backup of $n_upper-pkg db (missing=$n_miss pin_mismatch=$n_pin)"
-        [ -n "$drop_names" ] && log "DRYRUN: would drop stale/phantom: $(echo $drop_names)"
+        log "DRYRUN: would rebuild db = rom($n_rom) + keep($n_keep = overlay-only $n_ov - drop $n_drop [phantom $n_ph conflict $n_cf]), backup of $n_upper-pkg db (missing=$n_miss pin_mismatch=$n_pin version_drift=$n_drift)"
+        [ -n "$drop_names" ] && log "DRYRUN: would drop stale/phantom/conflict: $(echo $drop_names)"
         return 0
     fi
 
