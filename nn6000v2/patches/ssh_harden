@@ -1,0 +1,96 @@
+#!/bin/sh /etc/rc.common
+######################################################################
+# vim: set ft=sh
+# ssh_harden - 校验到"有可用公钥"后关闭 dropbear 密码登录（仅公钥）
+#
+# 背景（2026-12-16）:
+#   本固件保留了上游 600-allow-blank-root-password.patch，且出厂 root 无密码
+#   （release.yml 正文已声明）。dropbear 绑 LAN（fix_firewall_harden START=18
+#   设 Interface=lan），但同网段任何设备（含失陷 IoT）仍可直接空密码登录 root。
+#   设备实测: dropbear.main.PasswordAuth='on'，/etc/dropbear/authorized_keys 与
+#   /root/.ssh/authorized_keys 各存在 1 条公钥 —— 具备改 key-only 的前提。
+#
+# 安全阀（本脚本最重要的部分）:
+#   只有在确认"至少一个 keyfile 里存在 >=1 行合法公钥"时才改配置；
+#   否则保持原状并告警 —— 没有公钥又关掉密码 = 永久锁死，必须避免。
+#
+# 时序: START=17。设备实测 /etc/init.d/dropbear 的 START=19（rc.d 里是
+#       S19dropbear），故本脚本在 dropbear 启动之前改好配置，dropbear 随后
+#       直接以 key-only 启动，开机路径无需重启服务。
+#       （OpenWrt 的 include/rootfs.mk:113-121 会把 target base-files 里所有
+#        `#!/bin/sh /etc/rc.common` 脚本自动 enable，生成 S17ssh_harden。）
+#       手动 /etc/init.d/ssh_harden start 时若 dropbear 已在跑，则重启之。
+#
+# 回滚（任选其一）:
+#   uci set dropbear.main.PasswordAuth='on'; uci set dropbear.main.RootPasswordAuth='on'
+#   uci commit dropbear; /etc/init.d/dropbear restart
+#   或刷机后 `uci delete dropbear.main.RootPasswordAuth` 再用密码登录。
+#
+# 移除条件: 上游默认即改成 key-only，或本设备改回密码登录方案。
+######################################################################
+
+START=17
+
+PROG=ssh_harden
+
+# 可用 SSH_HARDEN_KEYFILES 覆盖（仅用于失败路径演示 / 自测）
+KEYFILES=${SSH_HARDEN_KEYFILES:-"/etc/dropbear/authorized_keys /root/.ssh/authorized_keys"}
+
+# 返回 0 = 至少有一个 keyfile 含 >=1 行合法公钥
+have_key() {
+    local f n
+    for f in $KEYFILES; do
+        [ -f "$f" ] || continue
+        n=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$f" 2>/dev/null || true)
+        [ "${n:-0}" -gt 0 ] && return 0
+    done
+    return 1
+}
+
+apply() {
+    uci -q get dropbear.main >/dev/null 2>&1 || {
+        logger -t "$PROG" "dropbear.main 配置不存在，跳过（未做任何改动）"
+        return 0
+    }
+
+    if ! have_key; then
+        logger -t "$PROG" "未找到可用公钥（$KEYFILES 均不存在或无 ssh-* 行），保留密码认证以免锁死"
+        echo "ssh_harden: 未找到可用公钥，保留密码认证（避免锁死）"
+        return 0
+    fi
+
+    local changed=0
+    [ "$(uci -q get dropbear.main.PasswordAuth)" = "off" ] || {
+        uci -q set dropbear.main.PasswordAuth='off'
+        changed=1
+    }
+    [ "$(uci -q get dropbear.main.RootPasswordAuth)" = "off" ] || {
+        uci -q set dropbear.main.RootPasswordAuth='off'
+        changed=1
+    }
+
+    [ "$changed" = "1" ] || return 0
+
+    uci -q commit dropbear || {
+        logger -t "$PROG" "uci commit dropbear 失败"
+        return 0
+    }
+    logger -t "$PROG" "已禁用 dropbear 密码登录（PasswordAuth/RootPasswordAuth=off，仅公钥）"
+    echo "ssh_harden: 已切换为仅公钥登录"
+
+    # 开机阶段（S17，早于 dropbear 的 S19）不需要重启；
+    # 仅手动执行且 dropbear 已在运行时才重启生效
+    if [ -e /var/run/dropbear.main.pid ]; then
+        /etc/init.d/dropbear restart >/dev/null 2>&1
+        logger -t "$PROG" "dropbear 已重启以应用新配置"
+    fi
+    return 0
+}
+
+start() {
+    apply
+}
+
+boot() {
+    apply
+}

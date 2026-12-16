@@ -251,7 +251,12 @@ install_tuning_scripts() {
         "$target_dir/base-files/etc/init.d/fix_firewall_harden"
     install -Dm755 "$BASE_PATH/patches/system_tune" \
         "$target_dir/base-files/etc/init.d/system_tune"
-    echo "已安装 nss_tune / fix_firewall_harden / system_tune 脚本（sysctl_custom 已移除）"
+    # 2026-12-16 新增: 有公钥时关闭 dropbear 密码登录（START=17，早于 dropbear 的 S19；
+    #   设备实测 /etc/init.d/dropbear START=19；rootfs.mk 会自动 enable 本脚本）
+    # 只在 keyfile 含 >=1 行 ssh-* 公钥时才改配置，否则告警并保持原状（防锁死）
+    install -Dm755 "$BASE_PATH/patches/ssh_harden" \
+        "$target_dir/base-files/etc/init.d/ssh_harden"
+    echo "已安装 nss_tune / fix_firewall_harden / system_tune / ssh_harden 脚本（sysctl_custom 已移除）"
 }
 
 # H3+H4: overlay 遮蔽修复（START=01，早于全部被托管脚本）
@@ -301,9 +306,18 @@ fix_uwsgi_start_priority() {
 change_cpuusage() {
     local luci_rpc_path="$BUILD_DIR/feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci"
 
-    if [ -f "$luci_rpc_path" ]; then
+    if [ -f "$luci_rpc_path" ] && ! grep -q 'cpuUsageCommand' "$luci_rpc_path"; then
         sed -i "s#const fd = popen('top -n1 | awk \\\'/^CPU/ {printf(\"%d%\", 100 - \$8)}\\\'')#const cpuUsageCommand = access('/sbin/cpuusage') ? '/sbin/cpuusage' : 'top -n1 | awk \\\'/^CPU/ {printf(\"%d%\", 100 - \$8)}\\\''#g" "$luci_rpc_path"
         sed -i '/cpuUsageCommand/a \\t\t\tconst fd = popen(cpuUsageCommand);' "$luci_rpc_path"
+    fi
+
+    # B2 (2026-12-16) sed 命中校验: 上面两条 sed 是"整行字面匹配"，上游 luci-base
+    # 一改引号/空格就会静默失配 —— 失败表现为 LuCI 首页 CPU 占用退回
+    # `top -n1 | awk`（每次刷新 fork 一次 top，A53 上可见卡顿），且无任何报错。
+    if [ ! -f "$luci_rpc_path" ]; then
+        echo "警告: 未找到 $luci_rpc_path，cpuusage 桥接未安装（LuCI 首页将用 top 慢路径）" >&2
+    elif ! grep -q 'cpuUsageCommand' "$luci_rpc_path"; then
+        echo "警告: change_cpuusage 的 sed 未命中（上游 rpcd/ucode/luci 已改），LuCI 首页 CPU 占用将退回 top 慢路径" >&2
     fi
 
     local old_script_path="$BUILD_DIR/package/base-files/files/sbin/cpuusage"
@@ -344,7 +358,19 @@ update_nss_diag() {
 update_dnsmasq_conf() {
     local file="$BUILD_DIR/package/network/services/dnsmasq/files/dhcp.conf"
     if [ -d "$(dirname "$file")" ] && [ -f "$file" ]; then
+        local before after
+        before=$(grep -c 'dns_redirect' "$file" 2>/dev/null || true)
         sed -i '/dns_redirect/d' "$file"
+        after=$(grep -c 'dns_redirect' "$file" 2>/dev/null || true)
+        # B2 (2026-12-16) sed 命中校验：删完仍有残留说明写法不匹配；一条都没有
+        # 说明上游已移除该项（两种情况都打印出来，不再静默"成功"）。
+        if [ "${after:-0}" -gt 0 ]; then
+            echo "警告: dnsmasq dhcp.conf 删除 dns_redirect 后仍有 ${after} 行残留" >&2
+        elif [ "${before:-0}" -eq 0 ]; then
+            echo "提示: dnsmasq dhcp.conf 已无 dns_redirect（上游已改），本次未改动"
+        fi
+    else
+        echo "警告: 未找到 $file，dns_redirect 清理未执行（上游改了 dnsmasq files/ 路径？）" >&2
     fi
 }
 

@@ -179,12 +179,11 @@ enable_affinity() {
 
     apply_profile "$profile"
 
-    # 4 核场景 BAM DMA 有 3 个队列，需分别钉核（occurrence 2/3），表里放不下
-    if [ "$cpu_count" -ge 4 ]; then
-        set_affinity 'bam_dma' 1 1
-        set_affinity 'bam_dma' 2 2
-        set_affinity 'bam_dma' 3 3
-    fi
+    # 2026-12-16 移除 bam_dma 钉核（原为 occurrence 1/2/3 分别钉 CPU1/2/3）:
+    #   真机实测（IPQ6018 nowifi，开机 25h+）三条 bam_dma 中断累计计数全为 0
+    #   —— 以太网收包已完全由 NSS 接管，这三条 IRQ 不再触发，绑定属空操作。
+    #   若将来关闭 NSS offload / 改用内核网络栈，再按原样恢复:
+    #       for occ in 1 2 3; do set_affinity 'bam_dma' "$occ" "$occ"; done
 
     # 设置默认中断亲和性为所有核心
     if [ -f /proc/irq/default_smp_affinity ]; then

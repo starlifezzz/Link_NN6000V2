@@ -17,8 +17,10 @@
 #   PSTORE NSS_DIAG HWCLK DATA_MNT DATA_DEV DMESG_CMD
 #   OVL_WARN(85) OVL_FAIL(95) IDX_MAX_AGE(30)
 #   EXPECT_REV EXPECT_FILE EXPECT_SHA256
+#   IRQ_FILE(/proc/interrupts) STAT_FILE(/proc/stat) IRQ_SECS(1)   # H2b 中断倾斜
 #   e.g. APK_WORLD=/etc/hostname sh healthcheck.sh   # 人为制造 db!=world → 必须 FAIL 且 rc=1
 #        DMESG_CMD='echo EXT4-fs (sda1): recovery complete' sh healthcheck.sh  # 伪造非正常关机签名
+#        IRQ_FILE=/tmp/fake_irq STAT_FILE=/tmp/fake_stat sh healthcheck.sh   # H2b 失败路径演示
 ######################################################################
 
 APK_DB=${APK_DB:-/lib/apk/db/installed}
@@ -84,12 +86,18 @@ apk fix --simulate >/dev/null 2>&1
 [ $? -eq 0 ] && ok "apk fix --simulate rc=0" || bad "apk fix --simulate rc!=0"
 
 # 仓库索引可解析性：模拟安装一个"未安装"的包（已安装包会短路过索引，P6）
+# 2026-12-16: 无索引缓存时 apk 不会自动拉索引，`apk add --simulate` 必 rc=1
+#   （设备实测: 空 /var/cache/apk + 未跑 apk update → 本项 FAIL 误报；
+#    apk update 后同一命令 rc=0）。故先判缓存是否存在，无缓存直接跳过，
+#    由下方"无本地 APKINDEX 缓存"的 WARN 提示先 apk update。
 probe=""
 for p in nmap nano rsync htop vim; do
     if ! apk info -e "$p" >/dev/null 2>&1; then probe=$p; break; fi
 done
 if [ -z "$probe" ]; then
     info "仓库解析探测跳过（候选包均已安装）"
+elif ! ls "$APK_CACHE"/APKINDEX.* >/dev/null 2>&1; then
+    info "仓库解析探测跳过（无本地索引缓存，先 apk update）"
 elif apk add --simulate "$probe" >/dev/null 2>&1; then
     ok "apk add --simulate $probe rc=0（本地索引可解析）"
 else
@@ -170,6 +178,83 @@ if [ -x "$NSS_DIAG" ]; then
     info "（nss_diag.sh 的 NSS PKGS / INTERFACE 明细已省略，需要时单独执行）"
 else
     warn "$NSS_DIAG 不存在或不可执行"
+fi
+
+echo "===== H2b NSS 中断倾斜 ====="
+# O1 (2026-12-16): nss_queue* 中断是否全压在单核、且该核是否真在烧软中断。
+# 判据 = 「单核占 nss_queue 增量 >=90%」且「该核 softirq 占其 CPU 时间 >=30%」且
+#        「采样窗内该核中断增量 >=500」——三条同时成立才 WARN，避免空闲时误报。
+# 背景: 本机实测（6 路并发下载，20s 约 733MB）nss_queue0 占全部 nss_queue
+#       中断的 91%（21,181/23,279）且全落 CPU0（脚本写掩码 f，多核掩码未分流）；
+#       同期 CPU0 softirq 9%、idle 91%，未饱和 → 单看倾斜不等于瓶颈，
+#       只有"倾斜 + softirq 高"同时成立才告警。
+IRQ_FILE=${IRQ_FILE:-/proc/interrupts}
+STAT_FILE=${STAT_FILE:-/proc/stat}
+IRQ_SECS=${IRQ_SECS:-1}
+
+irq_snap() {
+    awk '
+        $NF ~ /^nss_queue/ {
+            c = 0
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^[0-9]+$/) { c++; s[c] += $i } else break
+            }
+        }
+        END { if (c == 0) exit; for (i = 1; i <= c; i++) printf "%s ", s[i]; printf "\n" }
+    ' "$1" 2>/dev/null
+}
+
+stat_snap() {
+    awk '/^cpu[0-9]/ {
+            tot = $2+$3+$4+$5+$6+$7+$8
+            printf "%s:%s:%s ", $1, tot, $8
+         }
+         END { print "" }' "$1" 2>/dev/null
+}
+
+if [ ! -r "$IRQ_FILE" ] || [ ! -r "$STAT_FILE" ]; then
+    warn "无法读取 $IRQ_FILE 或 $STAT_FILE，跳过中断倾斜判定"
+else
+    irq1=$(irq_snap "$IRQ_FILE"); st1=$(stat_snap "$STAT_FILE")
+    sleep "$IRQ_SECS"
+    irq2=$(irq_snap "$IRQ_FILE"); st2=$(stat_snap "$STAT_FILE")
+    if [ -z "$irq1" ]; then
+        warn "无 nss_queue 中断（NSS 驱动未加载？）"
+    else
+        res=$(awk -v a="$irq1" -v b="$irq2" -v s1="$st1" -v s2="$st2" '
+            BEGIN {
+                n = split(a, A, " "); m = split(b, B, " ")
+                tot = 0; max = 0; mi = 0
+                for (i = 1; i <= m; i++) {
+                    d = B[i] - A[i]; if (d < 0) d = 0
+                    if (d > max) { max = d; mi = i }
+                    tot += d
+                }
+                if (tot == 0) { print "0 0 0 0"; exit }
+                nt = split(s1, T1, " "); mt = split(s2, T2, " ")
+                soft = 0; all = 0
+                want = mi - 1
+                for (i = 1; i <= mt; i++) {
+                    split(T1[i], x, ":"); split(T2[i], y, ":")
+                    if (substr(x[1], 4) + 0 == want) { soft = y[3] - x[3]; all = y[2] - x[2] }
+                }
+                if (all <= 0) all = 1
+                printf "%d %d %d %d\n", tot, max, want, int(100 * soft / all)
+            }')
+        set -- $res
+        itot=$1; imax=$2; icpu=$3; isoft=$4
+        if [ "${itot:-0}" -eq 0 ]; then
+            info "采样 ${IRQ_SECS}s 内无 nss_queue 中断（无流量），跳过倾斜判定"
+        else
+            ishare=$((imax * 100 / itot))
+            info "nss_queue 增量 ${itot}，最热 CPU${icpu} ${imax}（${ishare}%），该核 softirq ${isoft}%"
+            if [ "$ishare" -ge 90 ] && [ "$isoft" -ge 30 ] && [ "$imax" -ge 500 ]; then
+                warn "中断倾斜+软中断高: CPU${icpu} 承担 ${ishare}% nss_queue 中断且 softirq ${isoft}%（考虑调整 smp_affinity 或分流）"
+            else
+                ok "中断倾斜未构成瓶颈（${ishare}% / softirq ${isoft}%）"
+            fi
+        fi
+    fi
 fi
 
 echo "===== H3 存储/overlay/eMMC ====="

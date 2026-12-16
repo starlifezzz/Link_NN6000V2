@@ -274,7 +274,19 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     make -j$(($(nproc) + 1)) || make -j1 V=s
 fi
 
-if [[ -d action_build ]]; then
+# 2026-12-16: 移除两台变体之间的整树 `make clean`（原 CI 专用块）。
+#   依据: nowifi 版与 WiFi 版的差异只有 kmod-ath* / wpad-mesh-openssl 的取舍
+#   （见下方 nowifi 段），其余包完全相同；整树 clean 让第二遍从零重编。
+#   ⚠ 时间收益为推断（未单独计时）: 需对比一次 CI 运行的前后耗时确认。
+#   回归判据（必须核）: nowifi 产物的 /rom 无 usr/sbin/wpad*、usr/sbin/hostapd*，
+#   且无 lib/firmware/ath11k/（即体检 H5 的变体判据）；.manifest 中不得出现
+#   wpad/hostapd/ath11k 包。若出现残留，把本段恢复为:
+#       if [[ -d action_build ]]; then make clean; fi
+#   再做一次"只清受影响包"的定点清理:
+#       make package/kernel/mac80211/clean package/network/services/hostapd/clean
+# 人为强制整树重编时用环境变量 FULL_CLEAN=1。
+if [[ "${FULL_CLEAN:-0}" = "1" && -d action_build ]]; then
+    echo "FULL_CLEAN=1: 执行 make clean（两变体之间整树清理）"
     make clean
 fi
 
