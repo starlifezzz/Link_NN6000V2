@@ -12,9 +12,9 @@ on:
         required: false
         default: '-'
   schedule:
-    # 每 7 天编译一次（UTC 时间，北京时间 = UTC+8）
-    # UTC 20:00 = 北京时间 04:00
-    - cron: '0 20 */7 * *'
+    # 每周一次（UTC 周日晚 20:17 = 北京时间周一 04:17）；避开整点，*/7 在月末会漂移为 2~3 天
+    # 注意：GitHub cron 为 UTC
+    - cron: '17 20 * * 0'
 
 env:
   DEVICE_MODEL: link_nn6000v2_immwrt
