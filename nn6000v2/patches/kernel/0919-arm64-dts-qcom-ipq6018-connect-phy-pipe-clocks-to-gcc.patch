@@ -1,0 +1,60 @@
+From: Robert Marko <robimarko@gmail.com>
+Date: Thu, 24 Dec 2026 12:36:44 +0800
+Subject: [PATCH] arm64: dts: qcom: ipq6018: connect PHY PIPE clocks to GCC
+
+Ported from VIKINGYFY/immortalwrt owrt:
+  0147-01-dt-bindings-clock-qcom-describe-gcc-network-and-pipe-inputs.patch
+  0148-arm64-dts-qcom-populate-ipq6018-gcc-clock-parents.patch
+  (commit 635cf6af "connect IPQ6018 PHY PIPE clocks to GCC")
+只取与 PHY PIPE 相关的两项输入（不含 owrt 的 UNIPHY/CMN PLL 项；
+main 没有那些节点与驱动补丁）。
+
+Without the PIPE parent clocks described in DT, the GCC
+pcie0_pipe_clk_src / usb0_pipe_clk_src muxes stay orphaned at 0 Hz
+(observed in clk_summary on Link NN6000 v2).
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+Signed-off-by: ViKing <viking.yfy@qq.com>
+---
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi                          | 7 +++++--
+ Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml | 6 ++++++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
+@@ -420,8 +420,10 @@
+ 		gcc: clock-controller@1800000 {
+ 			compatible = "qcom,gcc-ipq6018";
+ 			reg = <0x0 0x01800000 0x0 0x80000>;
+-			clocks = <&xo>, <&sleep_clk>;
+-			clock-names = "xo", "sleep_clk";
++			clocks = <&xo>, <&sleep_clk>, <&ssphy_0>, <&pcie_phy>;
++			clock-names = "xo", "sleep_clk",
++				      "usb3phy_0_cc_pipe_clk",
++				      "pcie20_phy0_pipe_clk";
+ 			#clock-cells = <1>;
+ 			#reset-cells = <1>;
+ 		};
+--- a/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
+@@ -27,14 +27,20 @@
+     const: qcom,gcc-ipq6018
+ 
+   clocks:
++    minItems: 2
+     items:
+       - description: board XO clock
+       - description: sleep clock
++      - description: USB3 PHY PIPE clock
++      - description: PCIe PHY PIPE clock
+ 
+   clock-names:
++    minItems: 2
+     items:
+       - const: xo
+       - const: sleep_clk
++      - const: usb3phy_0_cc_pipe_clk
++      - const: pcie20_phy0_pipe_clk
+ 
+   '#power-domain-cells': false
+ 

@@ -1,0 +1,45 @@
+From: John Crispin <john@phrozen.org>
+Date: Mon, 16 Nov 2026 17:50:00 +0800
+Subject: [PATCH] clk: qcom: preserve essential IPQ6018 fabric clocks
+
+Ported from VIKINGYFY/immortalwrt owrt:
+  0917-clk-qcom-ipq6018-essential-clocks.patch (commit 3868444c)
+main 的 0917-clk-qcom-gcc-ipq6018-mark-gcc_xo_clk_src-as-critical.patch
+已覆盖 gcc_xo_clk_src 一项，本补丁只补剩余两项：
+  - nss_crypto_pll_main: CLK_IS_CRITICAL
+  - gcc_sleep_clk_src:   CLK_IS_CRITICAL
+
+The sleep clock source is always-on in hardware and cannot be gated.
+Without CLK_IS_CRITICAL, runtime PM of downstream consumers (such as
+the USB DWC3 controller) cascades a disable up to the source branch,
+causing a branch status timeout warning.
+
+Based on work by:
+  André Valentin <avalentin@marcant.net>
+  John Crispin <john@phrozen.org>
+
+Signed-off-by: John Crispin <john@phrozen.org>
+Signed-off-by: André Valentin <avalentin@marcant.net>
+Signed-off-by: ViKing <viking.yfy@qq.com>
+---
+ drivers/clk/qcom/gcc-ipq6018.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/clk/qcom/gcc-ipq6018.c
++++ b/drivers/clk/qcom/gcc-ipq6018.c
+@@ -254,6 +254,7 @@
+ 				.fw_name = "xo",
+ 			},
+ 			.num_parents = 1,
++			.flags = CLK_IS_CRITICAL,
+ 			.ops = &clk_alpha_pll_ops,
+ 		},
+ 	},
+@@ -446,6 +447,7 @@
+ 				.fw_name = "sleep_clk",
+ 			},
+ 			.num_parents = 1,
++			.flags = CLK_IS_CRITICAL,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},

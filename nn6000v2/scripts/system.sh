@@ -818,6 +818,57 @@ install_upstream_security_fixes() {
     fi
 }
 
+# ---------- 上游内核时钟补丁（2026-12-27）----------
+# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，活跃
+#   分支 owrt 删除了整套 NSS offload 不能切换（见 patches/upstream/README.md），
+#   故从 owrt 定点摘取两个 IPQ6018 时钟修复（详见 patches/kernel/README.md）:
+#     1) 0917-clk-qcom-ipq6018-essential-clocks.patch（commit 3868444c）:
+#        nss_crypto_pll_main / gcc_sleep_clk_src 标 CLK_IS_CRITICAL
+#        （gcc_xo_clk_src 一项 main 的 0917 已有，本补丁只补剩余两项）；
+#     2) 0147-01 + 0148（commit 635cf6af）: ipq6018 gcc 节点接入 ssphy_0 /
+#        pcie_phy 两个 PHY PIPE 时钟（设备实测两个 pipe mux 速率为 0 = orphan）。
+# 做法: 补丁随本仓库保存（编译期零联网，符合 B2），clone 后拷入
+#   $BUILD_DIR/target/linux/qualcommax/patches-6.18/；编号 0918/0919 与
+#   main 现有补丁不冲突，若上游日后撞名则硬失败（不静默覆盖上游文件）。
+# 移除条件: 构建基线切到已含对应修复且保留 NSS 的上游分支，或 main 恢复更新后
+#   由上游自带的同内容补丁取代。
+install_kernel_patches() {
+    local src="$BASE_PATH/patches/kernel"
+    local dst="$BUILD_DIR/target/linux/qualcommax/patches-6.18"
+    local n=0 f base
+
+    if [ ! -d "$src" ]; then
+        echo "错误: $src 不存在，内核补丁素材缺失；中止构建" >&2
+        exit 1
+    fi
+    if [ ! -d "$dst" ]; then
+        echo "错误: 目标补丁目录 $dst 不存在（上游改建目录结构/内核版本变了？）" >&2
+        exit 1
+    fi
+
+    for f in "$src"/09*.patch; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        if [ -e "$dst/$base" ]; then
+            if cmp -s "$f" "$dst/$base"; then
+                echo "提示: $dst/$base 已含相同内容，跳过"
+                n=$((n + 1))
+                continue
+            fi
+            echo "错误: $dst/$base 已存在且内容不同（补丁编号冲突，需改号或核对上游）" >&2
+            exit 1
+        fi
+        install -Dm644 "$f" "$dst/$base"
+        echo "已注入内核补丁 $base"
+        n=$((n + 1))
+    done
+
+    if [ "$n" -ne 2 ]; then
+        echo "错误: 内核补丁注入数 $n != 2，patches/kernel 不完整" >&2
+        exit 1
+    fi
+}
+
 remove_tweaked_packages() {
     local target_mk="$BUILD_DIR/include/target.mk"
     if [ -f "$target_mk" ]; then

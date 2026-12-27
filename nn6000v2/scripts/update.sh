@@ -60,6 +60,7 @@ main() {
     install_luci_rpcd_fix
     install_istorex_fixes
     install_upstream_security_fixes
+    install_kernel_patches
     fix_nn6000_gpio_conflict
     install_tuning_scripts
     install_overlay_shadow
