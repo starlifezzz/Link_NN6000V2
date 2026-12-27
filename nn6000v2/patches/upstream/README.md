@@ -182,3 +182,14 @@ for p in /path/to/patches/upstream/dnsmasq/patches/*.patch; do patch -p1 -N -s -
 - **dropbear `DROPBEAR_ECC_384` 默认关闭**（保留 main 的 `Config.in`），与上游默认不同，
   属能力差异。
 
+## 补充：feed 侧 rust 工具链包恢复（2026-12-27）
+
+| 路径 | 出处 | 作用 |
+| :--- | :--- | :--- |
+| `rust/`（7 文件 17KB：`Config.in`/`Makefile`/`rust-host-build.mk`/`rust-package.mk`/`rust-values.mk` + 2 个 patches） | `immortalwrt/packages@1d995816`（2026-11-05 "rust: update to 1.96.1"）的 `lang/rust/` 整目录 | 该 feed 在 `3a9f8b5d`（2026-12-20 "rust: remove the Rust toolchain"）删除了 `lang/rust`，改依赖构建系统自带 Rust（openwrt `429ccec2`，2026-10-30）。main 冻结于 2026-10-15，没有 `tools/rust`/`include/rust-package.mk`，导致 2026-12-27 CI #100 在 `package/feeds/openwrt_packages/quickfile` 失败：`Makefile:26: .../feeds/packages/lang/rust/rust-package.mk: No such file or directory` |
+
+- 注入：`scripts/system.sh:restore_rust_feed`（在 `install_feeds` 之前调用，因
+  `install_feeds` 首步 `./scripts/feeds update -i` 会重建索引再按索引 symlink）。
+- 逐文件 SHA-1 与 GitHub tree 中 `1d995816:lang/rust/*` 一致。
+- 若 feed 将来重新自带 `rust`，函数检测到 `$dst/Makefile` + `rust-package.mk` 存在即跳过（不覆盖上游）。
+

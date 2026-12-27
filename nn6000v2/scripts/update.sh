@@ -47,6 +47,7 @@ main() {
     install_extra_feed_deps
     clone_easytier
     clone_luci_tailscale
+    restore_rust_feed
     install_feeds
     fix_smartdns_makefile
     remove_tweaked_packages

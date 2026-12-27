@@ -818,6 +818,44 @@ install_upstream_security_fixes() {
     fi
 }
 
+# ---------- 恢复 feed 侧 rust 工具链包（2026-12-27）----------
+# 背景: immortalwrt/packages（及 openwrt/packages）2026-12-20 提交 3a9f8b5d
+#   ("rust: remove the Rust toolchain") 删除 lang/rust，改由构建系统自带 Rust
+#   工具链（openwrt 429ccec2 "tools/rust: add Rust host compiler"，2026-10-30）。
+#   我们的构建基线 VIKINGYFY main 冻结于 f9b0ce7(2026-10-15)，没有该工具链
+#   （无 tools/rust / include/rust-package.mk），而 luci-app-quickfile（PIN_QUICKFILE）
+#   仍依赖 feeds/packages/lang/rust，2026-12-27 CI #100 因此失败:
+#     Makefile:26: .../feeds/packages/lang/rust/rust-package.mk: No such file or directory
+# 做法: 从删除前最后一版（1d995816 "rust: update to 1.96.1"）恢复整个 lang/rust
+#   目录（7 文件 17KB）到 feeds/packages/lang/rust；须在 install_feeds 之前调用
+#   （install_feeds 首步 ./scripts/feeds update -i 会重建索引）。
+# 移除条件: 构建基线升级到含 tools/rust + include/rust-package.mk 的上游后。
+restore_rust_feed() {
+    local src="$BASE_PATH/patches/upstream/rust"
+    local dst="$BUILD_DIR/feeds/packages/lang/rust"
+
+    if [ ! -f "$src/rust-package.mk" ] || [ ! -f "$src/Makefile" ]; then
+        echo "错误: $src 缺少 rust-package.mk/Makefile，feed 侧 rust 包素材缺失；中止构建" >&2
+        exit 1
+    fi
+    if [ ! -d "$BUILD_DIR/feeds/packages" ]; then
+        echo "错误: $BUILD_DIR/feeds/packages 不存在（feeds update 未完成？）" >&2
+        exit 1
+    fi
+    if [ -f "$dst/Makefile" ] && [ -f "$dst/rust-package.mk" ]; then
+        echo "提示: $dst 已存在（feed 未移除 rust / 已恢复过），跳过"
+        return 0
+    fi
+    rm -rf "$dst"
+    mkdir -p "$dst"
+    cp -a "$src"/. "$dst"/
+    if [ ! -f "$dst/rust-package.mk" ] || [ ! -f "$dst/Makefile" ]; then
+        echo "错误: 恢复后 $dst 仍缺 rust-package.mk/Makefile" >&2
+        exit 1
+    fi
+    echo "已恢复 feeds/packages/lang/rust（1d995816，rust 1.96.1，源自 patches/upstream/rust）"
+}
+
 # ---------- 上游内核时钟补丁（2026-12-27）----------
 # 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，活跃
 #   分支 owrt 删除了整套 NSS offload 不能切换（见 patches/upstream/README.md），
