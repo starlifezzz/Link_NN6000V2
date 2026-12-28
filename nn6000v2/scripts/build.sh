@@ -25,13 +25,11 @@ if [[ ! -f $CONFIG_FILE ]]; then
 fi
 
 # Use environment variables or defaults for repo config
-# 默认回退原版 VIKINGYFY/immortalwrt (main)，含完整 NSS 生态
-REPO_URL=${REPO_URL:-https://github.com/VIKINGYFY/immortalwrt.git}
-REPO_BRANCH=${REPO_BRANCH:-main}
-
-# 官方仓库（如需切换，取消注释下一行并注释上面两行）
-# REPO_URL=${REPO_URL:-https://github.com/immortalwrt/immortalwrt.git}
-# REPO_BRANCH=${REPO_BRANCH:-master}
+# 方案 A（2026-12-28）: 上游切官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68），
+# NSS 生态经 nn6000v2/nss/ overlay + update.sh 的 apply_nss_overlay 外挂
+# （原 VIKINGYFY/immortalwrt main 已冻结于 f9b0ce7，仅作为 overlay 来源之一）
+REPO_URL=${REPO_URL:-https://github.com/immortalwrt/immortalwrt.git}
+REPO_BRANCH=${REPO_BRANCH:-master}
 
 BUILD_DIR=${BUILD_DIR:-imm-nss}
 COMMIT_HASH=${COMMIT_HASH:-none}
@@ -91,10 +89,15 @@ fix_netfilter_kmod_clash() {
         return 1
     fi
 
-    if grep -q 'CONFIG_IP_NF_IPTABLES_LEGACY, $(P_V4)ip_tables, ge 6.12' "$include_netfilter_mk" && \
-       grep -q 'CONFIG_IP6_NF_IPTABLES_LEGACY, $(P_V6)ip6_tables, ge 6.12' "$include_netfilter_mk" && \
-       grep -q 'DEPENDS:=+(!(LINUX_6_12||LINUX_6_18)):kmod-iptables' "$netfilter_mk"; then
-        echo "Netfilter kmod clash workaround already applied"
+    # 2026-12-28 切 immortalwrt master 后: master 的 include/netfilter.mk 已自带
+    # 双 LEGACY 映射（NF_IPT/CONFIG_IP_NF_IPTABLES_LEGACY 与
+    # NF_IPT6/CONFIG_IP6_NF_IPTABLES_LEGACY，无条件行、无 ge 6.12 版本后缀），
+    # 且 modules/netfilter.mk 的 AddDepends/ipt 已改为 +kmod-ipt-core（无
+    # kmod-iptables 旧 DEPENDS 串）→ 只需确认前者在位即可。
+    if grep -q 'CONFIG_IP_NF_IPTABLES_LEGACY, $(P_V4)ip_tables' "$include_netfilter_mk" && \
+       grep -q 'CONFIG_IP6_NF_IPTABLES_LEGACY, $(P_V6)ip6_tables' "$include_netfilter_mk" && \
+       ! grep -q 'DEPENDS:=+!LINUX_6_12:kmod-iptables' "$netfilter_mk"; then
+        echo "Netfilter kmod clash 已由上游 master 处理（LEGACY 映射在位），无需 workaround"
         return 0
     fi
 
@@ -351,6 +354,18 @@ if [[ "$Dev" != *"nowifi"* ]]; then
         echo "✓ nowifi: 已从 DEFAULT_PACKAGES 移除 wpad-mesh-openssl / kmod-ath11k*"
     fi
 
+    # 2026-12-28 切 immortalwrt master 增补: master 的 ipq60xx/target.mk 有
+    #   DEFAULT_PACKAGES += ath11k-firmware-ipq6018-ddwrt（nss.sh 已把 -ipq6018 改为
+    #   -ddwrt），同为 DEFAULT_PACKAGES 优先级高于 .config =n，不删则 nowifi 仍带
+    #   ath11k 固件（lib/firmware/ath11k/，体检 H5 变体判据失败）。同款备份 + EXIT trap。
+    tgt_mk="$BASE_PATH/../$BUILD_DIR/target/linux/qualcommax/ipq60xx/target.mk"
+    if [ -f "$tgt_mk" ]; then
+        cp -f "$tgt_mk" "$tgt_mk.nowifi.bak"
+        trap 'if [ -f "$qca_mk.nowifi.bak" ]; then mv -f "$qca_mk.nowifi.bak" "$qca_mk"; fi; if [ -f "$img_mk.nowifi.bak" ]; then mv -f "$img_mk.nowifi.bak" "$img_mk"; fi; if [ -f "$tgt_mk.nowifi.bak" ]; then mv -f "$tgt_mk.nowifi.bak" "$tgt_mk"; fi' EXIT
+        sed -i 's/ath11k-firmware-ipq6018-ddwrt//g; s/ath11k-firmware-ipq6018//g' "$tgt_mk"
+        echo "✓ nowifi: 已从 ipq60xx/target.mk DEFAULT_PACKAGES 移除 ath11k-firmware-ipq6018(-ddwrt)"
+    fi
+
     # 板级 BDF 主源头手术（2026-10-22 源码实证 + 首轮实测失败后的修正）:
     #   per-device rootfs 包集 = DEVICE_PACKAGES（本文件元数据）+ DEVICE_EXTRA_PACKAGES
     #   （.config 字符串, 上方 sed 已断），在 image.mk:591-595 merge_packages 合并后
@@ -359,7 +374,7 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     img_mk="$BASE_PATH/../$BUILD_DIR/target/linux/qualcommax/image/ipq60xx.mk"
     if [ -f "$img_mk" ]; then
         cp -f "$img_mk" "$img_mk.nowifi.bak"
-        trap 'if [ -f "$qca_mk.nowifi.bak" ]; then mv -f "$qca_mk.nowifi.bak" "$qca_mk"; fi; if [ -f "$img_mk.nowifi.bak" ]; then mv -f "$img_mk.nowifi.bak" "$img_mk"; fi' EXIT
+        trap 'if [ -f "$qca_mk.nowifi.bak" ]; then mv -f "$qca_mk.nowifi.bak" "$qca_mk"; fi; if [ -f "$img_mk.nowifi.bak" ]; then mv -f "$img_mk.nowifi.bak" "$img_mk"; fi; if [ -f "$tgt_mk.nowifi.bak" ]; then mv -f "$tgt_mk.nowifi.bak" "$tgt_mk"; fi' EXIT
         # 只动 DEVICE_PACKAGES 行（ipq60xx.mk:156 v1/v2 公共块），误伤面最小
         sed -i '/DEVICE_PACKAGES/ s/\bipq-wifi-link_nn6000\b//g' "$img_mk"
         echo "✓ nowifi: 已从 ipq60xx.mk DEVICE_PACKAGES 移除 ipq-wifi-link_nn6000"
@@ -373,6 +388,10 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     if grep -q '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_link_nn6000-v2=".*ipq-wifi' .config; then
         echo "⚠ nowifi: DEVICE_PACKAGES 仍含 ipq-wifi，BDF(board-2.bin) 将进入镜像（核对 build.sh 的 sed 符号名）" >&2
     fi
+    if grep -qE '^CONFIG_PACKAGE_(kmod-ath11k(-ahb|-pci)?|ath11k-firmware-[a-z0-9-]+|wpad(-[a-z]+)?)=y$' .config; then
+        echo "⚠ nowifi: defconfig 后 .config 仍含 WiFi 包（DEFAULT_PACKAGES 手术未生效/上游改名）:" >&2
+        grep -E '^CONFIG_PACKAGE_(kmod-ath11k(-ahb|-pci)?|ath11k-firmware-[a-z0-9-]+|wpad(-[a-z]+)?)=y$' .config >&2
+    fi
 
     echo "编译无 WiFi 版本..."
     make -j$(($(nproc) + 1)) || make -j1 V=s
@@ -383,8 +402,13 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     if find "$TARGET_DIR" -name '*.manifest' -exec grep -l 'ipq-wifi' {} \; 2>/dev/null | grep -q .; then
         echo "⚠ nowifi: manifest 仍含 ipq-wifi —— BDF(board-2.bin) 已入镜像（核对 ipq60xx.mk 手术/上游改名）" >&2
     fi
+    # 2026-12-28 新增: nowifi 的 manifest 不得含 ath11k-firmware / wpad / hostapd
+    # （对应体检 H5 变体判据: /rom 无 usr/sbin/wpad*、hostapd*，无 lib/firmware/ath11k/）
+    if find "$TARGET_DIR" -name '*.manifest' -exec grep -lE '^(ath11k-firmware|wpad|hostapd)' {} \; 2>/dev/null | grep -q .; then
+        echo "⚠ nowifi: manifest 仍含 ath11k-firmware/wpad/hostapd —— WiFi 组件已入镜像（核对 target.mk/qualcommax Makefile 手术）" >&2
+    fi
 
-    # M7: nowifi 编译完成，立即恢复共享源文件原状并解除 trap（两文件各自独立判断）
+    # M7: nowifi 编译完成，立即恢复共享源文件原状并解除 trap（三文件各自独立判断）
     if [ -f "$qca_mk.nowifi.bak" ]; then
         mv -f "$qca_mk.nowifi.bak" "$qca_mk"
         echo "✓ 已恢复 qualcommax/Makefile 原状（nowifi 后处理不再残留）"
@@ -392,6 +416,10 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     if [ -f "$img_mk.nowifi.bak" ]; then
         mv -f "$img_mk.nowifi.bak" "$img_mk"
         echo "✓ 已恢复 ipq60xx.mk 原状（nowifi 后处理不再残留）"
+    fi
+    if [ -f "$tgt_mk.nowifi.bak" ]; then
+        mv -f "$tgt_mk.nowifi.bak" "$tgt_mk"
+        echo "✓ 已恢复 ipq60xx/target.mk 原状（nowifi 后处理不再残留）"
     fi
     trap - EXIT
 

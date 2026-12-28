@@ -32,22 +32,26 @@ source "$SCRIPT_DIR/general.sh"
 source "$SCRIPT_DIR/feeds.sh"
 source "$SCRIPT_DIR/packages.sh"
 source "$SCRIPT_DIR/system.sh"
+source "$SCRIPT_DIR/nss.sh"
 
 
 main() {
     clone_repo
     clean_up
     reset_feeds_conf
+    # 方案 A: 上游切 immortalwrt master 后，外挂 VIKINGYFY main 的 NSS 源码/补丁
+    # （必须在 fix_nss_conn_limit / fix_nn6000_gpio_conflict 等依赖 overlay 文件的步骤之前）
+    apply_nss_overlay
     fix_libffi_missing
     update_feeds
     fix_miniupnpd_patches
     update_golang
     clone_quickfile
+    fix_quickfile_rust
     clone_lucky
     install_extra_feed_deps
     clone_easytier
     clone_luci_tailscale
-    restore_rust_feed
     install_feeds
     fix_smartdns_makefile
     remove_tweaked_packages
@@ -60,9 +64,9 @@ main() {
     update_affinity_script
     install_luci_rpcd_fix
     install_istorex_fixes
-    install_upstream_security_fixes
-    install_kernel_upgrade_6_68
-    install_kernel_patches
+    # 2026-12-28 切 immortalwrt master 后以下三项不再需要（master 已含）:
+    #   openssl 3.5.10 / dropbear 2026.95 / dnsmasq 安全补丁（上游已在主仓库）
+    #   内核已为 6.18.68，且 master 自带 0917/0918/0919 时钟补丁（与 patches/kernel 重名）
     fix_nn6000_gpio_conflict
     install_tuning_scripts
     install_overlay_shadow

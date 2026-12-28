@@ -390,6 +390,31 @@ fix_rust_compile_error() {
     fi
 }
 
+# ---------- quickfile 适配 master 内置 Rust 工具链（2026-12-28）----------
+# 背景: luci-app-quickfile 钉版（PIN_QUICKFILE @2026-10-11）的 quickfile/Makefile:
+#     PKG_BUILD_DEPENDS:=rust/host
+#     include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
+#   immortalwrt/packages 2026-12-20（3a9f8b5d）删除 feed 侧 lang/rust，改由
+#   immortalwrt master 核心自带 tools/rust + include/rust-package.mk
+#   （新包写法: include $(INCLUDE_DIR)/rust-package.mk，PKG_BUILD_DEPENDS 由
+#   rust-values.mk 的 RUST_PKG_BUILD_DEPENDS:=libstd-rust 自动补）。
+#   旧 include 路径在 master 上直接 "No such file or directory"。
+# 做法: 重写 include 路径 + 删除旧 PKG_BUILD_DEPENDS:=rust/host（master 的
+#   quickfile 上游包已迁移；待 PIN_QUICKFILE bump 到新写法后可删本函数）。
+# 移除条件: PIN_QUICKFILE 更新为含 include $(INCLUDE_DIR)/rust-package.mk 的版本。
+fix_quickfile_rust() {
+    local mk="$BUILD_DIR/feeds/openwrt_packages/luci-app-quickfile/quickfile/Makefile"
+    if [ ! -f "$mk" ]; then
+        echo "警告: 未找到 $mk，quickfile Rust 工具链适配跳过" >&2
+        return 0
+    fi
+    sed -i 's#$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk#$(INCLUDE_DIR)/rust-package.mk#' "$mk"
+    sed -i '/^PKG_BUILD_DEPENDS:=rust\/host$/d' "$mk"
+    if ! grep -qF 'include $(INCLUDE_DIR)/rust-package.mk' "$mk"; then
+        echo "警告: quickfile Makefile include 路径适配未命中（上游结构已变），quickfile 可能因缺 rust-package.mk 编译失败" >&2
+    fi
+}
+
 fix_smartdns_makefile() {
     local makefile="$BUILD_DIR/feeds/openwrt_packages/smartdns/Makefile"
     if [ ! -f "$makefile" ]; then
