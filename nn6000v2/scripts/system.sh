@@ -401,7 +401,14 @@ fix_rust_compile_error() {
 #   旧 include 路径在 master 上直接 "No such file or directory"。
 # 做法: 重写 include 路径 + 删除旧 PKG_BUILD_DEPENDS:=rust/host（master 的
 #   quickfile 上游包已迁移；待 PIN_QUICKFILE bump 到新写法后可删本函数）。
-# 移除条件: PIN_QUICKFILE 更新为含 include $(INCLUDE_DIR)/rust-package.mk 的版本。
+# 另: master 的 include/rust-package.mk:43 定义 CARGO_PKG_ARGS = $(if $(PKG_SKIP_DOWNLOAD),,--offline)
+#   （要求包自带 vendor tarball + .cargo/config.toml）；quickfile 源包（2.0.8/2.0.9）
+#   无 vendor，CI 实测报 "error: no matching package named `aes` found ...
+#   note: offline mode (via `--offline`) ..."。旧 feed 侧 rust-package.mk（3a9f8b5d^）
+#   无 --offline，靠 Cargo.lock 在线拉 crates 编译。这里在 include 之后覆写
+#   CARGO_PKG_ARGS 去掉 --offline（保留 --locked）；属 B2 豁免（cargo 依赖随
+#   Cargo.lock 滚动，无固定 vendor hash）。待 quickfile 上游提供 vendor tarball 后可删。
+# 移除条件: PIN_QUICKFILE 更新为含 include $(INCLUDE_DIR)/rust-package.mk 且带 vendor 的版本。
 fix_quickfile_rust() {
     local mk="$BUILD_DIR/feeds/openwrt_packages/luci-app-quickfile/quickfile/Makefile"
     if [ ! -f "$mk" ]; then
@@ -412,6 +419,12 @@ fix_quickfile_rust() {
     sed -i '/^PKG_BUILD_DEPENDS:=rust\/host$/d' "$mk"
     if ! grep -qF 'include $(INCLUDE_DIR)/rust-package.mk' "$mk"; then
         echo "警告: quickfile Makefile include 路径适配未命中（上游结构已变），quickfile 可能因缺 rust-package.mk 编译失败" >&2
+    fi
+    if ! grep -qF 'CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"; then
+        sed -i '/include \$(INCLUDE_DIR)\/rust-package.mk/a CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"
+    fi
+    if ! grep -qF 'CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"; then
+        echo "警告: quickfile Makefile 去 --offline 覆写未命中（上游结构已变），cargo 将因缺 vendor 编译失败" >&2
     fi
 }
 
