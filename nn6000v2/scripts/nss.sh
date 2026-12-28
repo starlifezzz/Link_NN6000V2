@@ -10,6 +10,10 @@
 #     - target/linux/qualcommax/dts/             ipq6000-link.dtsi / ipq6000-nn6000-v2.dts
 #     - target/linux/qualcommax/base-files/      nss_freq / nss_diag 运行期脚本
 #     - package/qca-nss/                         全套 NSS 包定义（drv/dp/ssdk/ecm/clients/mcs/crypto）
+#     - package/kernel/nat46/                    VIKINGYFY 版 nat46（2025-11-04 + 18 补丁：
+#                                                map-t/icmp/stats API、InstallDev 头文件、
+#                                                Module.symvers 导出；master 版缺这些，
+#                                                qca-nss-ecm / qca-nss-map-t 编译与 modpost 会失败）
 #     - package/firmware/ath11k-firmware/        -ddwrt 固件包定义（保留 ath11k 固件）
 #     - package/network/utils/iproute2/patches/  nss qdisc / nssmirred 用户态补丁
 #
@@ -83,6 +87,14 @@ apply_nss_overlay() {
         echo "错误: 上游缺少 ath11k-firmware 或 iproute2/patches 目录；中止构建" >&2
         exit 1
     fi
+    if [ ! -f "$BUILD_DIR/package/kernel/nat46/Makefile" ]; then
+        echo "错误: 上游缺少 package/kernel/nat46/Makefile（nat46 已被改名/移除）；中止构建" >&2
+        exit 1
+    fi
+    if [ -f "$BUILD_DIR/package/kernel/nat46/patches/102-mapt.patch" ]; then
+        echo "错误: 上游 nat46 已含 102-mapt.patch（可能已原生支持 NSS MAP-T）；请复核 overlay 是否仍需覆盖 nat46" >&2
+        exit 1
+    fi
     if [ ! -f "$qca_dir/files/arch/arm64/boot/dts/qcom/ipq6018-ess.dtsi" ] \
        || [ ! -f "$dts_dir/ipq6000-link.dtsi" ] || [ ! -f "$dts_dir/ipq6000-nn6000-v2.dts" ]; then
         echo "错误: 上游 qualcommax dts 结构已变化（ipq6018-ess.dtsi / ipq6000-link.dtsi / ipq6000-nn6000-v2.dts 缺失）；中止构建" >&2
@@ -147,13 +159,19 @@ apply_nss_overlay() {
     cp -a "$src/target/linux/qualcommax/base-files/." "$qca_dir/base-files/"
     echo "已安装 qualcommax/base-files（nss_freq / nss_diag）"
 
-    # ---------- 7. 复制 package（qca-nss / ath11k-firmware / iproute2 patches）----------
+    # ---------- 7. 复制 package（qca-nss / nat46 / ath11k-firmware / iproute2 patches）----------
     cp -a "$src/package/qca-nss" "$BUILD_DIR/package/qca-nss"
+    # nat46: master 版为 2026-12-14 上游、无 map-t/stats 补丁、无 InstallDev 头文件导出与
+    # Module.symvers 合并 → qca-nss-ecm（MAP_T:=y）编译缺 nat46 头文件、qca-nss-clients
+    # map-t 模块 modpost 找不到 xlate_6_to_4/nat46_get_info/is_map_t_dev/nat46_update_stats。
+    # 整目录替换为 VIKINGYFY 钉版（2025-11-04 + 18 补丁），先删 master 目录避免残留其补丁。
+    rm -rf "$BUILD_DIR/package/kernel/nat46"
+    cp -a "$src/package/kernel/nat46" "$BUILD_DIR/package/kernel/nat46"
     install -Dm644 "$src/package/firmware/ath11k-firmware/Makefile" \
         "$BUILD_DIR/package/firmware/ath11k-firmware/Makefile"
     cp -a "$src/package/network/utils/iproute2/patches/." \
         "$BUILD_DIR/package/network/utils/iproute2/patches/"
-    echo "已注入 package/qca-nss（$(ls -1 "$BUILD_DIR/package/qca-nss" | wc -l) 个子包）+ ath11k-firmware(-ddwrt) + iproute2 NSS 补丁"
+    echo "已注入 package/qca-nss（$(ls -1 "$BUILD_DIR/package/qca-nss" | wc -l) 个子包）+ package/kernel/nat46（VIKINGYFY 版）+ ath11k-firmware(-ddwrt) + iproute2 NSS 补丁"
 
     # ---------- 8. ipq60xx/target.mk: 默认固件包名改为 -ddwrt（overlay Makefile 只定义 -ddwrt 变体）----------
     sed -i 's|^DEFAULT_PACKAGES += ath11k-firmware-ipq6018$|DEFAULT_PACKAGES += ath11k-firmware-ipq6018-ddwrt|' "$target_mk"
