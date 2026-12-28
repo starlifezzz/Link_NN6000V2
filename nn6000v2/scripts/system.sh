@@ -856,6 +856,93 @@ restore_rust_feed() {
     echo "已恢复 feeds/packages/lang/rust（1d995816，rust 1.96.1，源自 patches/upstream/rust）"
 }
 
+# ---------- 内核 6.18.55 -> 6.18.68 升级素材（2026-12-28）----------
+# 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，其
+#   target/linux/generic/kernel-6.18 仍为 .55，导致产物内核停在 6.18.55；
+#   上游活跃分支 owrt 删除 NSS offload 不能切换（见 patches/upstream/README.md）。
+# 做法: 按 openwrt 官方 6.18.55 -> 6.18.68 的 12 个 bump 提交（a1b5d54cf90f …
+#   a543300255d1）的逐文件 diff 合并到 main 的 6.18 补丁/配置集，整理为单文件
+#   upgrade.patch（编译期零联网，符合 B2），核对基线补丁计数后由 git apply 原子应用:
+#     - 113 个补丁替换为 bump 后版本，13 个被内核吸收/上游删除的补丁删除；
+#     - 3 个 main 特有补丁手工 rebase 到 6.68（pending 403、qualcommax 0600-1/0600-4）；
+#     - 9 个与 openwrt 分叉的补丁保留 main 语义（实测可应用，仅行号偏移）；
+#     - kernel-6.18 改为 .68 + 新 hash；config-6.18 补 RTC_HCTOSYS_TIME32_LIMIT；
+#       config-filter 的 CC_ 过滤正则补 OPT。
+#   应用后断言版本串/hash/关键配置行与四个补丁目录计数；上游漂移导致 git apply
+#   校验失败或计数不符时硬失败（不静默半打）。须在 install_kernel_patches 之前调用
+#   （后者会向 qualcommax 补丁目录追加 0918/0919 两个补丁，改变计数）。
+# 移除条件: 构建基线切到已含 6.18.68（或更高）且保留 NSS offload 的上游分支时，
+#   删除本函数、update.sh 调用与 patches/kernel/upgrade-6.68/ 目录。
+install_kernel_upgrade_6_68() {
+    local src="$BASE_PATH/patches/kernel/upgrade-6.68"
+    local patch="$src/upgrade.patch"
+    local gen="$BUILD_DIR/target/linux/generic"
+
+    if [ ! -f "$patch" ]; then
+        echo "错误: $patch 不存在，内核 6.68 升级素材缺失；中止构建" >&2
+        exit 1
+    fi
+    if [ ! -f "$gen/kernel-6.18" ] || [ ! -f "$gen/config-6.18" ] || [ ! -f "$gen/config-filter" ]; then
+        echo "错误: $BUILD_DIR/target/linux/generic 缺少 kernel-6.18/config-6.18/config-filter；中止构建" >&2
+        exit 1
+    fi
+
+    # 先核对基线补丁计数（main f9b0ce7 的 6.18 补丁数），上游增删补丁时提前硬失败
+    local d dir want n
+    for d in \
+        "target/linux/generic/backport-6.18:177" \
+        "target/linux/generic/pending-6.18:212" \
+        "target/linux/generic/hack-6.18:73" \
+        "target/linux/qualcommax/patches-6.18:111"
+    do
+        dir="${d%%:*}"
+        want="${d##*:}"
+        n=$(ls -1 "$BUILD_DIR/$dir"/*.patch 2>/dev/null | wc -l)
+        if [ "$n" -ne "$want" ]; then
+            echo "错误: $dir 基线补丁数 $n != $want（上游基线漂移，升级素材需重做）" >&2
+            exit 1
+        fi
+    done
+
+    # --check 原子校验：任一 hunk 失配即硬失败，不会留下半应用状态
+    if ! git -C "$BUILD_DIR" apply --check --whitespace=nowarn "$patch"; then
+        echo "错误: 内核 6.68 升级补丁无法应用到当前上游源码（VIKINGYFY main 已漂移？）；中止构建" >&2
+        exit 1
+    fi
+    git -C "$BUILD_DIR" apply --whitespace=nowarn "$patch"
+
+    local want_ver='LINUX_VERSION-6.18 = .68'
+    local want_hash='LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b'
+    if ! grep -qxF "$want_ver" "$gen/kernel-6.18" || ! grep -qxF "$want_hash" "$gen/kernel-6.18"; then
+        echo "错误: kernel-6.18 未变为 6.18.68（内容异常）" >&2
+        exit 1
+    fi
+    if [ "$(grep -c '^# CONFIG_RTC_HCTOSYS_TIME32_LIMIT is not set$' "$gen/config-6.18")" -ne 1 ]; then
+        echo "错误: config-6.18 未正确增补 CONFIG_RTC_HCTOSYS_TIME32_LIMIT" >&2
+        exit 1
+    fi
+    if ! grep -qxF '# CONFIG_CC_(CAN|HAS|IS|OPT|VERSION)_.* is not set' "$gen/config-filter"; then
+        echo "错误: config-filter 未更新 CC_OPT 过滤规则" >&2
+        exit 1
+    fi
+
+    for d in \
+        "target/linux/generic/backport-6.18:167" \
+        "target/linux/generic/pending-6.18:210" \
+        "target/linux/generic/hack-6.18:73" \
+        "target/linux/qualcommax/patches-6.18:110"
+    do
+        dir="${d%%:*}"
+        want="${d##*:}"
+        n=$(ls -1 "$BUILD_DIR/$dir"/*.patch 2>/dev/null | wc -l)
+        if [ "$n" -ne "$want" ]; then
+            echo "错误: $dir 补丁数 $n != $want（升级后 6.18 补丁集与预期不符）" >&2
+            exit 1
+        fi
+    done
+    echo "内核已升级到 6.18.68（补丁集：backport 167 / pending 210 / hack 73 / qualcommax 110）"
+}
+
 # ---------- 上游内核时钟补丁（2026-12-27）----------
 # 背景: 构建基线 VIKINGYFY/immortalwrt main 冻结于 f9b0ce7(2026-10-15)，活跃
 #   分支 owrt 删除了整套 NSS offload 不能切换（见 patches/upstream/README.md），
