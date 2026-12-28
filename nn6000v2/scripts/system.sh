@@ -408,7 +408,18 @@ fix_rust_compile_error() {
 #   无 --offline，靠 Cargo.lock 在线拉 crates 编译。这里在 include 之后覆写
 #   CARGO_PKG_ARGS 去掉 --offline（保留 --locked）；属 B2 豁免（cargo 依赖随
 #   Cargo.lock 滚动，无固定 vendor hash）。待 quickfile 上游提供 vendor tarball 后可删。
-# 移除条件: PIN_QUICKFILE 更新为含 include $(INCLUDE_DIR)/rust-package.mk 且带 vendor 的版本。
+# 另: master 默认 CONFIG_RUST_PREFER_DYNAMIC=y（toolchain/Config.in:396），cargo 包
+#   链接动态 libstd（RUSTFLAGS 含 -Cprefer-dynamic）。钉版 Makefile:33
+#   `DEPENDS:=$(RUST_ARCH_DEPENDS) +liblzma` 只有架构约束、缺 libstd-rust 运行时包依赖，
+#   CI 实测打包阶段 include/package-pack.mk 的 CheckDependencies 报
+#     Package quickfile is missing dependencies for the following libraries:
+#     libstd-0b4029917f...cfc7.so
+#   upstream 约定（include/rust-values.mk:383 RUST_PKG_DEPENDS，注释: use in
+#   Package/foo DEPENDS for all cargo-built target packages）已含
+#   `+RUST_PREFER_DYNAMIC:libstd-rust`（Kconfig 条件 select，使 libstd-rust 进镜像）。
+#   故把 $(RUST_ARCH_DEPENDS) 换成 $(RUST_PKG_DEPENDS)。
+# 移除条件: PIN_QUICKFILE 更新为含 include $(INCLUDE_DIR)/rust-package.mk、
+#   使用 $(RUST_PKG_DEPENDS) 且带 vendor 的版本。
 fix_quickfile_rust() {
     local mk="$BUILD_DIR/feeds/openwrt_packages/luci-app-quickfile/quickfile/Makefile"
     if [ ! -f "$mk" ]; then
@@ -425,6 +436,13 @@ fix_quickfile_rust() {
     fi
     if ! grep -qF 'CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"; then
         echo "警告: quickfile Makefile 去 --offline 覆写未命中（上游结构已变），cargo 将因缺 vendor 编译失败" >&2
+    fi
+    sed -i 's#DEPENDS:=\$(RUST_ARCH_DEPENDS)#DEPENDS:=$(RUST_PKG_DEPENDS)#' "$mk"
+    if grep -q 'DEPENDS:=.*\$(RUST_ARCH_DEPENDS)' "$mk"; then
+        echo "警告: quickfile Makefile DEPENDS 仍含 RUST_ARCH_DEPENDS（上游结构已变），将缺 libstd-rust 运行时依赖，打包报 libstd-*.so missing" >&2
+    fi
+    if ! grep -qF 'DEPENDS:=$(RUST_PKG_DEPENDS)' "$mk"; then
+        echo "警告: quickfile Makefile DEPENDS 未切到 RUST_PKG_DEPENDS（上游结构已变），打包阶段可能报 libstd-*.so missing" >&2
     fi
 }
 
