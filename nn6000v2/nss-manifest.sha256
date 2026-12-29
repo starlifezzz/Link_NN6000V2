@@ -116,6 +116,7 @@ af7854949c5746081bc7f246dcedbeb84bcbe218bbbd2251aa802f2d9f7b837c  nss/package/qc
 323f4757748b06b8e6a22d958857211ae0f13f3044005b05b59afc0d769508cc  nss/package/qca-nss/qca-nss-ecm/patches/013-backport-restore-ipv4-ipv6-offload-parity.patch
 1e51cbf930fcb5ec6cbfbe34799c5e0645f947734ca25a6cb170a36ec50f1ec6  nss/package/qca-nss/qca-nss-ecm/patches/014-backport-declare-in-for-vxlan-gpe.patch
 22b40538dcae6851ecdae4b8e1d96bc8a7a745672ab83177e38cf8f7345045a7  nss/package/qca-nss/qca-nss-ecm/patches/015-frontends-nss-respect-bridge-port-vlan-tagging-for-vlan-over-bridge.patch
+a34ca9563c731ebd08654977a6f184b2c5635fb35cff1c9512b0ad3b156adbe4  nss/package/qca-nss/qca-nss-ecm/patches/016-compat-conntrack-chain-events-linux-6.18.patch
 b6a99992393c00cfda8a173d9fe27b731a78ba55390bb9609f478c8169e40471  nss/package/qca-nss/qca-nss-phy/Makefile
 5727d1e10b9dcce94c9e828dbae02ec5ef0e23d2669906448c969cc9ef98da80  nss/package/qca-nss/qca-nss-phy/patches/001-backport-qca8084-eee-link-partner-workaround.patch
 bc34355ca87ff4343a3c7004cadef8af852ee73cb0f4504f96fcd637834fa2e1  nss/package/qca-nss/qca-nss-phy/patches/002-backport-qca81xx-link-partner-interoperability.patch
