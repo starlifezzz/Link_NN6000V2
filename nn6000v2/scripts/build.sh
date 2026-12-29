@@ -399,12 +399,15 @@ if [[ "$Dev" != *"nowifi"* ]]; then
     # 产物级真值自检（检查类, 失败路径已演示: 含 ipq-wifi 的 manifest 必告警）:
     #   manifest = 镜像实际装包清单；两变体版本串相同(C4.1) → TARGET_DIR 内
     #   同名 manifest 此刻已被 nowifi 构建覆盖。含 ipq-wifi = 手术失败或上游改名。
-    if find "$TARGET_DIR" -name '*.manifest' -exec grep -l 'ipq-wifi' {} \; 2>/dev/null | grep -q .; then
+    #   2026-12-29 修正: 只查设备 manifest（immortalwrt-*.manifest）——原先 -name '*.manifest'
+    #   会连 packages/Packages.manifest（apk 包索引，含历史构建的 ipq-wifi-link_nn6000 包名）
+    #   一起 grep，run 52439874498 实测误报 ⚠（设备 manifest 实际正文无 ipq-wifi）。
+    if find "$TARGET_DIR" -name 'immortalwrt-*.manifest' -exec grep -l 'ipq-wifi' {} \; 2>/dev/null | grep -q .; then
         echo "⚠ nowifi: manifest 仍含 ipq-wifi —— BDF(board-2.bin) 已入镜像（核对 ipq60xx.mk 手术/上游改名）" >&2
     fi
     # 2026-12-28 新增: nowifi 的 manifest 不得含 ath11k-firmware / wpad / hostapd
     # （对应体检 H5 变体判据: /rom 无 usr/sbin/wpad*、hostapd*，无 lib/firmware/ath11k/）
-    if find "$TARGET_DIR" -name '*.manifest' -exec grep -lE '^(ath11k-firmware|wpad|hostapd)' {} \; 2>/dev/null | grep -q .; then
+    if find "$TARGET_DIR" -name 'immortalwrt-*.manifest' -exec grep -lE '^(ath11k-firmware|wpad|hostapd)' {} \; 2>/dev/null | grep -q .; then
         echo "⚠ nowifi: manifest 仍含 ath11k-firmware/wpad/hostapd —— WiFi 组件已入镜像（核对 target.mk/qualcommax Makefile 手术）" >&2
     fi
 
