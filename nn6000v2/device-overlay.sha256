@@ -1,0 +1,3 @@
+7cd7f6f77c9c8689e61d78a459545ad03a7f83224820155c0d4e5e88e31d47f8  device-overlay/package/firmware/ath11k-firmware/Makefile
+d52927d5e0818ecb3e27f328522072a4ca44e42cd9a28e851a27f7de847ebc77  device-overlay/target/linux/qualcommax/dts/ipq6000-link.dtsi
+3a2fb329749a14391305f46f823bf78bb1c4159735c18aeda23af032a288da76  device-overlay/target/linux/qualcommax/dts/ipq6000-nn6000-v2.dts

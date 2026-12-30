@@ -25,9 +25,9 @@ if [[ ! -f $CONFIG_FILE ]]; then
 fi
 
 # Use environment variables or defaults for repo config
-# 方案 A（2026-12-28）: 上游切官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68），
-# NSS 生态经 nn6000v2/nss/ overlay + update.sh 的 apply_nss_overlay 外挂
-# （原 VIKINGYFY/immortalwrt main 已冻结于 f9b0ce7，仅作为 overlay 来源之一）
+# 上游为官方 immortalwrt/immortalwrt master（apk 体系、内核 6.18.68）；NSS 生态经
+# 仓库根独立 overlay（nss-overlay/ + apply-nss.sh）注入，与设备层解耦
+# （设备专属文件在 nn6000v2/device-overlay/，由 device.sh 应用）
 REPO_URL=${REPO_URL:-https://github.com/immortalwrt/immortalwrt.git}
 REPO_BRANCH=${REPO_BRANCH:-master}
 

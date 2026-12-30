@@ -33,15 +33,17 @@ source "$SCRIPT_DIR/feeds.sh"
 source "$SCRIPT_DIR/packages.sh"
 source "$SCRIPT_DIR/system.sh"
 source "$SCRIPT_DIR/nss.sh"
+source "$SCRIPT_DIR/device.sh"
 
 
 main() {
     clone_repo
     clean_up
     reset_feeds_conf
-    # 方案 A: 上游切 immortalwrt master 后，外挂 VIKINGYFY main 的 NSS 源码/补丁
+    # NSS overlay 已解耦到仓库根 apply-nss.sh（通用 NSS）+ 设备层 device.sh（Link NN6000 v2）
     # （必须在 fix_nss_conn_limit / fix_nn6000_gpio_conflict 等依赖 overlay 文件的步骤之前）
     apply_nss_overlay
+    apply_device_overlay
     fix_libffi_missing
     update_feeds
     fix_miniupnpd_patches

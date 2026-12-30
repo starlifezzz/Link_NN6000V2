@@ -56,8 +56,11 @@
 
 ```
 Link_NN6000V2/
+├── nss-overlay/           # 独立通用 NSS overlay（可注入任意干净官方 immortalwrt 源码树）
+├── apply-nss.sh           # NSS overlay 单脚本注入入口
 └── nn6000v2/              # 设备专用目录
     ├── configs/           # 固件配置文件目录
+    ├── device-overlay/    # Link NN6000 v2 设备专属 overlay（NSS dts / ath11k-ddwrt）
     ├── patches/           # 设备补丁目录
     │   ├── cpuusage       # CPU 使用率补丁
     │   ├── hnatusage      # HNA 使用率补丁
@@ -65,6 +68,7 @@ Link_NN6000V2/
     │   └── tempinfo       # 温度信息补丁
     └── scripts/           # 编译脚本目录
         ├── build.sh       # 编译脚本
+        ├── device.sh      # 设备层 overlay 应用脚本
         ├── feeds.sh       # feeds 配置脚本
         ├── general.sh     # 通用设置脚本
         ├── packages.sh    # 包管理脚本

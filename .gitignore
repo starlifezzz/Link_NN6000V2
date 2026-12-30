@@ -1,6 +1,6 @@
 firmware/
-# nn6000v2/nss overlay 含 package/firmware/ath11k-firmware/Makefile，勿被上面一条误忽略
-!nn6000v2/nss/package/firmware/
+# 设备层 overlay 含 package/firmware/ath11k-firmware/Makefile，勿被上面一条误忽略
+!nn6000v2/device-overlay/package/firmware/
 .pc/
 test/
 action_build/
