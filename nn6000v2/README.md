@@ -1,8 +1,7 @@
 # Link NN6000 v2 设备层（随官方 immortalwrt fork 分发）
 
 本目录 + 仓库根的 `nss-overlay/`、`apply-nss.sh` 全部为**纯新增文件**，不修改上游
-`immortalwrt/immortalwrt` 任何已跟踪文件 → 在 fork 仓库点击 **Sync fork** 合并上游时
-不会产生冲突。
+`immortalwrt/immortalwrt` 任何已跟踪文件（构建时注入干净源码树）。
 
 ## 目录
 
@@ -20,8 +19,12 @@
 
 CI：`.github/workflows/nn6000v2-release.yml`
 
-- 触发：push 到 `master`（Sync fork 后自动）、手动 `workflow_dispatch`（可填 PPPoE 账号密码）、
-  每周 cron。
+- 触发：
+  - push 到 `master`（手动推送）；
+  - 手动 `workflow_dispatch`（可填 PPPoE 账号密码）；
+  - 定时轻量检查（每小时 `23 * * * *` UTC）`immortalwrt/immortalwrt` `master` 是否有新提交：
+    无新提交则跳过构建（约 10 秒，不编译），有新提交才自动构建（比对基准为最新 Release
+    正文的 `- 源码 commit:` 行）。
 - CI 把 fork 仓库自身 clone 到 `action_build`，随后 `nn6000v2/scripts/build.sh`：
   1. `update.sh`：`apply_nss_overlay`（`apply-nss.sh` 注入 `nss-overlay/`）→ `apply_device_overlay`
      （`device.sh` 注入设备 dts / ath11k-ddwrt，并把 `ipq60xx/target.mk` 默认固件包改为 `-ddwrt`）

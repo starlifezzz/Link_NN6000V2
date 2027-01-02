@@ -15,9 +15,16 @@ on:
         required: false
         default: '-'
   schedule:
-    # 每周一次（UTC 周日晚 20:17 = 北京时间周一 04:17）；避开整点，*/7 在月末会漂移为 2~3 天
-    # 注意：GitHub cron 为 UTC
-    - cron: '17 20 * * 0'
+    # 轻量检查（约 10 秒，不构建）：比对 immortalwrt/immortalwrt master 当前 tip 与
+    # 上次构建所用 commit（记录在最新 Release 正文的 "- 源码 commit: <sha>" 行）。
+    # 无新提交 → build job 跳过；有新提交 → 自动构建（替代旧的每 7 天定时重编）。
+    # 注意：GitHub cron 为 UTC（23 分避开整点启动高峰）；schedule 只在默认分支 master 生效。
+    - cron: '23 * * * *'
+
+# 串行化：避免「定时检查触发的构建」与「push 触发的构建」并发 / 重复构建
+concurrency:
+  group: nn6000v2-release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   DEVICE_MODEL: link_nn6000v2_immwrt
@@ -27,7 +34,43 @@ env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
+  check_upstream:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read   # 只读最新 Release 正文（gh release view）
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Check immortalwrt master for new commits
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          TIP=$(git ls-remote "${{ env.REPO_URL }}" "refs/heads/${{ env.REPO_BRANCH }}" | awk 'NR==1 {print $1}')
+          echo "upstream tip : ${TIP:-<empty>}"
+          if [ -z "$TIP" ]; then
+            echo "git ls-remote 未取到上游 tip，本次不触发构建"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 上次构建所用的上游 commit：从最新 Release 正文解析 "- 源码 commit: <40位sha>"
+          LAST=$(gh release view --json body --jq .body 2>/dev/null | sed -n 's/^- 源码 commit: *\([0-9a-f]\{40\}\)$/\1/p' | head -n1)
+          echo "last built   : ${LAST:-<none>}"
+          if [ "$TIP" = "$LAST" ]; then
+            echo "上游无新提交，跳过构建"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "上游有新提交（${LAST:-无} -> $TIP），触发构建"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check_upstream
+    # push / workflow_dispatch 直接构建；schedule 仅在 check_upstream 判定有新提交时构建
+    # （always()：push/dispatch 时 check_upstream 被跳过，需要绕过 needs 的默认 success() 门控）
+    if: ${{ always() && (github.event_name != 'schedule' || needs.check_upstream.outputs.build == 'true') }}
     permissions:
       actions: write
       contents: write
@@ -133,6 +176,8 @@ jobs:
           git clone --depth 1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} ./action_build
           cd ./action_build && git rev-parse HEAD > ../repo_flag
           cd ..
+          # 记录本次构建的上游 commit（写入 Release 正文，供 check_upstream 比对）
+          echo "IMMORTALWRT_SHA=$(cat repo_flag)" >> "$GITHUB_ENV"
           
           # 移除国内下载源
           PROJECT_MIRRORS_FILE="./action_build/scripts/projectsmirrors.json"
@@ -265,6 +310,7 @@ jobs:
           {
             echo "## 版本信息"
             echo "- 源码：${{ env.BUILD_SRC }}"
+            echo "- 源码 commit: ${{ env.IMMORTALWRT_SHA }}"
             echo "- Kernel: ${{ env.KVER }}"
             echo "- WIFI 密码：147258369"
             echo "- LAN 地址：10.0.0.1"
@@ -304,7 +350,8 @@ jobs:
           # 获取所有发布（保留最新的 30 个，与上方 run 记录保留策略一致 ——
           # 旧值 10 会把仍可能需要回滚刷入的固件 Release 过早删掉；
           # 代价约 +0.7GB GitHub 存储，如需回改 10 直接改此数字）
-          RELEASES=$(gh release list --json tagName --jq 'sort_by(.tagName) | reverse | .[30:] | .[].tagName')
+          # 注：gh release list 默认 limit 30，不加 --limit 时 .[30:] 永远是空、清理失效
+          RELEASES=$(gh release list --limit 100 --json tagName --jq 'sort_by(.tagName) | reverse | .[30:] | .[].tagName')
           
           if [ -z "$RELEASES" ]; then
             echo "无需清理 Release"
@@ -329,11 +376,21 @@ jobs:
           gh run list --workflow nn6000v2-release.yml --json name,databaseId,createdAt --jq 'sort_by(.createdAt) | reverse | .[] | {name: .name, databaseId: .databaseId, createdAt: .createdAt}'
           echo ""
           
-          # 获取工作流运行记录，按创建时间排序，保留最新的 30 个（M13: 旧值 10 条会让
-          # 失败构建日志过早被删、无法回溯排查）
-          gh run list --workflow nn6000v2-release.yml --json databaseId,createdAt --jq 'sort_by(.createdAt) | reverse | .[30:] | .[].databaseId' | while read -r run_id; do
+          # 保留策略（2027-01-02）：定时检查 run（event=schedule，每小时 1 条）与构建 run
+          # 分开计数、各保留最新 30 条 —— 若混在一起计数，每小时 1 条 schedule 会在约 1 天
+          # 内把构建日志挤掉（M13: 失败构建日志过早被删、无法回溯排查）。
+          # 注：gh run list 默认 limit 20，必须显式 --limit，否则 .[30:] 永远为空、清理失效。
+          gh run list --workflow nn6000v2-release.yml --limit 200 --json databaseId,createdAt,event \
+            --jq '[.[] | select(.event == "schedule")] | sort_by(.createdAt) | reverse | .[30:] | .[].databaseId' | while read -r run_id; do
             if [ -n "$run_id" ]; then
-              echo "  删除工作流运行记录：$run_id"
+              echo "  删除旧定时检查记录：$run_id"
+              gh run delete "$run_id" 2>/dev/null || true
+            fi
+          done
+          gh run list --workflow nn6000v2-release.yml --limit 200 --json databaseId,createdAt,event \
+            --jq '[.[] | select(.event != "schedule")] | sort_by(.createdAt) | reverse | .[30:] | .[].databaseId' | while read -r run_id; do
+            if [ -n "$run_id" ]; then
+              echo "  删除旧构建运行记录：$run_id"
               gh run delete "$run_id" 2>/dev/null || true
             fi
           done
